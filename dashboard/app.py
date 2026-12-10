@@ -220,7 +220,8 @@ def get_snapshot_source(path: str):
 def get_source():
     st.sidebar.markdown("### Data source")
     default_api = os.getenv("ENVITAL_API_URL", "")
-    mode = st.sidebar.radio("Source", ["Demo snapshot (synthetic)", "Live API"], index=1 if default_api else 0, label_visibility="collapsed")
+    # visitors land on the demo; the live API (with sign-in) is one click away and pre-filled from ENVITAL_API_URL
+    mode = st.sidebar.radio("Source", ["Demo snapshot (synthetic)", "Live API"], index=0, label_visibility="collapsed")
     if mode.startswith("Live"):
         url = st.sidebar.text_input("API base URL", default_api or "http://localhost:8000")
         token = st.session_state.get("api_token")
