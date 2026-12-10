@@ -60,6 +60,8 @@ class UserWindow(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "window_start", name="uq_user_window_user_windowstart"),
         Index("ix_user_windows_tile_window", "tile_id", "window_start"),
+        Index("ix_user_windows_window_end", "window_end"),            # global "as of" lookups
+        Index("ix_user_windows_user_end", "user_id", "window_end"),   # per-user latest window
     )
 
 
@@ -86,6 +88,7 @@ class AlertRecord(Base):
     tile_id = Column(String, index=True)
     details = Column(JSON)   # metrics, env, explanation, confidence factors
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (Index("ix_alerts_user_start", "user_id", "start"),)   # "my alerts, newest first"
 
 
 class RecoveryRecord(Base):

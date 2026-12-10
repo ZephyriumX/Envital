@@ -24,6 +24,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend import cache
 from backend.analysis import as_utc, run_analysis
 from backend.database import get_session
 from backend.models import Account, AlertRecord, AnalysisResult, RawEvent, RecoveryRecord, UserWindow
@@ -128,8 +129,11 @@ async def analyze(request: Request, user_id: Optional[str] = None, association: 
     Users analyse their own data. Only an admin can analyse everyone (``user_id`` omitted) and refresh the
     population-level environment association."""
     if acc.is_admin and not user_id:
-        return await run_analysis(session, user_id=None, with_association=association)
-    return await run_analysis(session, user_id=resolve_user_id(user_id, acc), with_association=False)
+        out = await run_analysis(session, user_id=None, with_association=association)
+    else:
+        out = await run_analysis(session, user_id=resolve_user_id(user_id, acc), with_association=False)
+    cache.clear()
+    return out
 
 
 def _alert_dict(a: AlertRecord, full: bool = False) -> Dict[str, Any]:
@@ -180,6 +184,10 @@ async def _as_of(session: AsyncSession) -> Optional[datetime]:
 @router.get("/users", tags=["users"])
 async def list_users(acc: Account = Depends(admin_account), session: AsyncSession = Depends(get_session)):
     """Admin only: every user with stored windows."""
+    return await cache.cached(("users",), lambda: _list_users(session))
+
+
+async def _list_users(session: AsyncSession) -> Dict[str, Any]:
     as_of = await _as_of(session)
     rows = (await session.execute(
         select(UserWindow.user_id, func.count(), func.max(UserWindow.window_end), func.max(UserWindow.tier_rank))
@@ -223,8 +231,10 @@ async def user_timeline(user_id: str, hours: int = Query(48, ge=1, le=720), acc:
     if not end:
         raise HTTPException(status_code=404, detail="no data for user")
     start = as_utc(end) - timedelta(hours=hours)
-    rows = (await session.execute(select(UserWindow).where(UserWindow.user_id == user_id, UserWindow.window_start >= start)
-                                  .order_by(UserWindow.window_start))).scalars().all()
+    W = UserWindow
+    rows = (await session.execute(select(W.window_start, W.hr_mean, W.hrv_mean, W.spo2_mean, W.baseline_hr_hour, W.anomaly_score,
+                                         W.tier_rank, W.ambient_temp_mean, W.pm25_mean, W.steps_sum, W.anomaly_flags)
+                                  .where(W.user_id == user_id, W.window_start >= start).order_by(W.window_start))).all()
     return {"user_id": user_id, "windows": [{
         "t": as_utc(r.window_start).isoformat(), "hr": r.hr_mean, "hrv": r.hrv_mean, "spo2": r.spo2_mean,
         "expected_hr": r.baseline_hr_hour, "score": r.anomaly_score, "tier_rank": r.tier_rank,
@@ -247,7 +257,9 @@ async def points(bbox: Optional[str] = Query(None, description="min_lon,min_lat,
                  min_tier: int = Query(0, ge=0, le=4), limit: int = Query(1000, ge=1, le=5000),
                  acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
     """Individual window locations: your own, or everyone's for an admin."""
-    stmt = select(UserWindow).where(UserWindow.lat_mean.isnot(None), UserWindow.lon_mean.isnot(None), UserWindow.tier_rank >= min_tier)
+    W = UserWindow
+    stmt = select(W.id, W.user_id, W.lat_mean, W.lon_mean, W.hr_mean, W.spo2_mean, W.anomaly_score, W.tier_rank, W.window_start) \
+        .where(W.lat_mean.isnot(None), W.lon_mean.isnot(None), W.tier_rank >= min_tier)
     if not acc.is_admin:
         stmt = stmt.where(UserWindow.user_id == acc.id)
     if bbox:
@@ -256,7 +268,7 @@ async def points(bbox: Optional[str] = Query(None, description="min_lon,min_lat,
         except Exception:
             raise HTTPException(status_code=400, detail="bbox must be min_lon,min_lat,max_lon,max_lat")
         stmt = stmt.where(UserWindow.lon_mean.between(a, c), UserWindow.lat_mean.between(b, d))
-    rows = (await session.execute(stmt.order_by(UserWindow.window_start.desc()).limit(limit))).scalars().all()
+    rows = (await session.execute(stmt.order_by(W.window_start.desc()).limit(limit))).all()
     inv = {v: k for k, v in TIER_ORDER.items()}
     return {"type": "FeatureCollection", "features": [{
         "type": "Feature", "geometry": {"type": "Point", "coordinates": [r.lon_mean, r.lat_mean]},
@@ -288,6 +300,10 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
     snapped to a fixed bucket (1, 7, 14 or 30 days) and coarsened values."""
     if not acc.is_admin:
         hours = min(PUBLIC_HEATMAP_HOURS, key=lambda b: abs(b - hours))
+    return await cache.cached(("heatmap", acc.is_admin, hours, limit), lambda: _heatmap(session, acc.is_admin, hours, limit))
+
+
+async def _heatmap(session: AsyncSession, is_admin: bool, hours: int, limit: int) -> Dict[str, Any]:
     end = await _as_of(session)
     if end is None:
         return {"type": "FeatureCollection", "features": []}
@@ -296,7 +312,7 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
                    func.avg(UserWindow.spo2_mean), func.avg(UserWindow.anomaly_score), func.max(UserWindow.tier_rank),
                    func.avg(UserWindow.pm25_mean), func.avg(UserWindow.ambient_temp_mean))
             .where(UserWindow.tile_id.isnot(None), UserWindow.window_start >= start).group_by(UserWindow.tile_id))
-    if not acc.is_admin:
+    if not is_admin:
         stmt = stmt.having(func.count(func.distinct(UserWindow.user_id)) >= settings.min_tile_users)
     stmt = stmt.limit(limit)
     inv = {v: k for k, v in TIER_ORDER.items()}
@@ -307,7 +323,7 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
         except Exception:
             logger.warning("bad tile id %s", tile)
             continue
-        if not acc.is_admin:
+        if not is_admin:
             n, hr, spo2, score = _coarse(n, 10), _coarse(hr, 2), _coarse(spo2, 0.5), _coarse(score, 0.25)
             pm, temp = _coarse(pm, 5), _coarse(temp, 1)
         feats.append({"type": "Feature", "geometry": geom, "properties": {
@@ -320,10 +336,15 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
 # ------------------------------------------------------------------ research / interop
 @router.get("/analysis/environment", tags=["research"])
 async def environment_analysis(acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
-    row = await session.get(AnalysisResult, "association")
-    if not row:
+    value = await cache.cached(("association",), lambda: _association(session))
+    if value is None:
         raise HTTPException(status_code=404, detail="run POST /analyze first")
-    return row.value
+    return value
+
+
+async def _association(session: AsyncSession):
+    row = await session.get(AnalysisResult, "association")
+    return row.value if row else None
 
 
 @router.get("/config", tags=["research"])
@@ -377,4 +398,5 @@ async def demo_seed(users: int = Query(4, ge=1, le=10), days: int = Query(14, ge
         await session.execute(insert(RawEvent), rows[i:i + 2000])
     await session.commit()
     summary = await run_analysis(session, with_association=True)
+    cache.clear()
     return {"seeded_rows": len(rows), **summary}

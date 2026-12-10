@@ -15,6 +15,7 @@ from typing import Optional
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
+from starlette.concurrency import run_in_threadpool
 from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from pwdlib import PasswordHash
 from sqlalchemy import select, update
@@ -43,11 +44,20 @@ def new_id() -> str:
 
 
 # ------------------------------------------------------------------ passwords
-def hash_password(password: str) -> str:
+def hash_password_sync(password: str) -> str:
     return _hasher.hash(password)
 
 
-def verify_password(password: str, hashed: Optional[str]) -> tuple[bool, Optional[str]]:
+async def hash_password(password: str) -> str:
+    """Argon2 is deliberately slow (~50 ms of CPU); run it in a thread so the event loop keeps serving."""
+    return await run_in_threadpool(_hasher.hash, password)
+
+
+async def verify_password(password: str, hashed: Optional[str]) -> tuple[bool, Optional[str]]:
+    return await run_in_threadpool(_verify_sync, password, hashed)
+
+
+def _verify_sync(password: str, hashed: Optional[str]) -> tuple[bool, Optional[str]]:
     """Returns (ok, new_hash_if_parameters_changed)."""
     if not hashed:
         _hasher.verify(password, _DUMMY_HASH)

@@ -33,8 +33,9 @@ async def clusters(
     """Cluster windows that belong to an alert of at least ``min_tier``.  Noise points are dropped.
 
     Non-admins only see clusters with at least MIN_TILE_USERS distinct users."""
-    stmt = select(UserWindow).where(UserWindow.lat_mean.isnot(None), UserWindow.lon_mean.isnot(None),
-                                    UserWindow.tier_rank >= TIER_ORDER[min_tier])
+    W = UserWindow   # only the columns DBSCAN needs; loading whole ORM rows was the bottleneck
+    stmt = select(W.user_id, W.lat_mean, W.lon_mean, W.tier_rank, W.anomaly_score).where(
+        W.lat_mean.isnot(None), W.lon_mean.isnot(None), W.tier_rank >= TIER_ORDER[min_tier])
     if bbox:
         try:
             a, b, c, d = [float(x) for x in bbox.split(",")]
@@ -43,7 +44,7 @@ async def clusters(
         stmt = stmt.where(UserWindow.lon_mean.between(a, c), UserWindow.lat_mean.between(b, d))
     if not acc.is_admin:   # coarse clusters only: no tiny eps / single-window clusters around one person
         eps_meters, min_samples = max(eps_meters, 250), max(min_samples, 5)
-    rows = (await session.execute(stmt.limit(limit))).scalars().all()
+    rows = (await session.execute(stmt.order_by(W.window_start.desc()).limit(limit))).all()
     if not rows:
         return {"type": "FeatureCollection", "features": []}
     coords = np.radians(np.array([[r.lat_mean, r.lon_mean] for r in rows]))

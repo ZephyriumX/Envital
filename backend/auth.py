@@ -73,7 +73,7 @@ async def register(request: Request, body: RegisterIn, session: AsyncSession = D
         raise HTTPException(status_code=403, detail="registration is closed")
     if settings.admin_email and body.email.lower() == settings.admin_email:
         raise HTTPException(status_code=409, detail="an account with this email already exists")
-    acc = Account(id=new_id(), email=body.email.lower(), password_hash=hash_password(body.password),
+    acc = Account(id=new_id(), email=body.email.lower(), password_hash=await hash_password(body.password),
                   display_name=body.display_name, is_admin=False, is_active=True, token_version=0)
     session.add(acc)
     try:
@@ -91,7 +91,7 @@ async def register(request: Request, body: RegisterIn, session: AsyncSession = D
 async def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), session: AsyncSession = Depends(get_session)):
     """OAuth2 password flow: ``username`` is the email. Use the Authorize button in /docs."""
     acc = await session.scalar(select(Account).where(Account.email == form.username.strip().lower()))
-    ok, new_hash = verify_password(form.password[:128], acc.password_hash if acc else None)
+    ok, new_hash = await verify_password(form.password[:128], acc.password_hash if acc else None)
     if not acc or not ok or not acc.is_active:
         logger.info("failed login")
         raise HTTPException(status_code=401, detail="incorrect email or password", headers={"WWW-Authenticate": "Bearer"})
@@ -113,11 +113,11 @@ async def me(acc: Account = Depends(current_account)):
 async def change_password(request: Request, body: ChangePasswordIn, acc: Account = Depends(current_account),
                           session: AsyncSession = Depends(get_session)):
     """Change the password and sign out every other session (all earlier tokens stop working)."""
-    ok, _ = verify_password(body.current_password, acc.password_hash)
+    ok, _ = await verify_password(body.current_password, acc.password_hash)
     if not ok:
         raise HTTPException(status_code=401, detail="current password is incorrect")
     Password(password=body.new_password)  # same strength rules as sign-up
-    acc.password_hash = hash_password(body.new_password)
+    acc.password_hash = await hash_password(body.new_password)
     acc.token_version = (acc.token_version or 0) + 1
     await session.commit()
     return _token_response(acc)
@@ -128,7 +128,7 @@ async def change_password(request: Request, body: ChangePasswordIn, acc: Account
 async def delete_me(request: Request, body: DeleteAccountIn, acc: Account = Depends(current_account),
                     session: AsyncSession = Depends(get_session)):
     """Delete the account and every piece of health data stored for it."""
-    ok, _ = verify_password(body.password, acc.password_hash)
+    ok, _ = await verify_password(body.password, acc.password_hash)
     if not ok:
         raise HTTPException(status_code=401, detail="password is incorrect")
     counts = {}
@@ -181,7 +181,7 @@ async def ensure_admin(session: AsyncSession) -> None:
         return
     acc = await session.scalar(select(Account).where(Account.email == settings.admin_email))
     if acc is None:
-        session.add(Account(id=new_id(), email=settings.admin_email, password_hash=hash_password(settings.admin_password),
+        session.add(Account(id=new_id(), email=settings.admin_email, password_hash=await hash_password(settings.admin_password),
                             display_name="Administrator", is_admin=True, is_active=True, token_version=0))
         logger.info("admin account created")
     elif not acc.is_admin:

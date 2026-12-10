@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
+from backend.settings import settings
+
 load_dotenv()
 
 
@@ -46,7 +48,9 @@ IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
 engine_kwargs = {"future": True, "echo": False}
 if not IS_SQLITE:
-    engine_kwargs["pool_pre_ping"] = True
+    # pre_ping + recycle survive serverless Postgres (Neon) closing idle connections
+    engine_kwargs.update(pool_pre_ping=True, pool_recycle=300,
+                         pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow)
 engine = create_async_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 Base = declarative_base()

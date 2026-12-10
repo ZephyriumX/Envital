@@ -41,6 +41,9 @@ class Settings:
     rate_limit_enabled: bool = field(default_factory=lambda: _bool("RATE_LIMIT_ENABLED", True))
     max_body_bytes: int = field(default_factory=lambda: _int("MAX_BODY_BYTES", 5 * 1024 * 1024))
     min_tile_users: int = field(default_factory=lambda: _int("MIN_TILE_USERS", 3))
+    cache_ttl_seconds: int = field(default_factory=lambda: _int("CACHE_TTL_SECONDS", 30))
+    db_pool_size: int = field(default_factory=lambda: _int("DB_POOL_SIZE", 5))
+    db_max_overflow: int = field(default_factory=lambda: _int("DB_MAX_OVERFLOW", 10))
     log_json: bool = field(default_factory=lambda: _bool("LOG_JSON", os.getenv("ENV", "").lower() == "production"))
 
     @property
