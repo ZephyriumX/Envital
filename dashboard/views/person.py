@@ -59,19 +59,18 @@ def _details(src, al: pd.DataFrame) -> List[Dict]:
 def _alert_card(n: int, d: Dict) -> None:
     tier = d["_tier"]
     col = T.TIERS[tier]["color"]
-    ex = d.get("explanation") or {}
     off = ins.whats_off(d)
     reasons = ins.likely_reasons(d)
     acts = ins.actions_for(tier, bool(d.get("guardrail")), [o["metric"] for o in off], d.get("env"))
     conf = d.get("confidence") or {}
     where = ins.place_name(d.get("lat"), d.get("lon"))
-    off_html = "".join(f"<li>{T.e(o['text'])}</li>" for o in off) or f"<li>{T.e(ex.get('headline', 'Readings were unusual.'))}</li>"
+    off_html = "".join(f"<li>{T.e(o['text'])}</li>" for o in off) or "<li>Your readings were a little different from your usual.</li>"
     why_html = "".join(f"<li>{T.e(r)}</li>" for r in reasons) or "<li>No clear outside cause.</li>"
     act_html = "".join(f"<li>{T.e(a['icon'])} <b>{T.e(a['title'])}.</b> {T.e(a['text'])}</li>" for a in acts[:3])
     conf_s = float(conf.get("score") or 0)
     body = (f"<div style='display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px'>{T.pill(tier)}"
-            f"<span class='ev-muted'>🕒 {T.e(ins.when(d['start']))} · {T.e(d.get('duration_min'))} min · 📍 {T.e(where)}</span></div>"
-            f"<p><b>{T.e(ex.get('headline', ''))}</b></p>"
+            f"<span class='ev-muted'>🕒 {T.e(ins.when(d['start']))} · lasted {T.e(ins.duration_words(d.get('duration_min')))} · 📍 {T.e(where)}</span></div>"
+            f"<p><b>{T.e(ins.friendly_headline(d))}</b></p>"
             f"<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px'>"
             f"<div><b>What changed</b><ul>{off_html}</ul></div>"
             f"<div><b>Likely reason</b><ul>{why_html}</ul></div>"
@@ -102,32 +101,60 @@ def _where_map(d: pd.DataFrame, details: List[Dict]) -> pdk.Deck | None:
         if a.get("lat") is None or a.get("lon") is None:
             continue
         c = T.hex_rgb(T.TIERS[a["_tier"]]["color"])
-        marks.append({"lat": float(a["lat"]), "lon": float(a["lon"]), "n": str(i), "col": c + [235], "halo": c + [70],
-                      "tip": f"Alert {i}: {T.TIERS[a['_tier']]['label']} · {ins.when(a['start'])}"})
+        off = ins.whats_off(a)
+        what = off[0]["short"] if off else T.TIERS[a["_tier"]]["label"].lower()
+        label = f"{i} · {ins.when(a['start'])}\n{what}" + (f", {ins._main_state(a)}" if ins._main_state(a) else "")
+        marks.append({"lat": float(a["lat"]), "lon": float(a["lon"]), "n": str(i), "col": c + [235], "halo": c + [45],
+                      "ring": c + [200], "label": label,
+                      "tip": f"Alert {i} ({T.TIERS[a['_tier']]['label']}), {ins.place_name(a['lat'], a['lon'])}: "
+                             f"{ins.friendly_headline(a)}"})
     if marks:
         layers.append(pdk.Layer("ScatterplotLayer", marks, id="halo", get_position=["lon", "lat"], get_fill_color="halo",
-                                get_radius=260, radius_min_pixels=16))
+                                get_radius=450, radius_min_pixels=22, stroked=True, get_line_color="ring",
+                                line_width_min_pixels=1.5))
         layers.append(pdk.Layer("ScatterplotLayer", marks, id="marks", get_position=["lon", "lat"], get_fill_color="col",
                                 get_radius=90, radius_min_pixels=10, stroked=True, get_line_color=[255, 255, 255, 255],
                                 line_width_min_pixels=2, pickable=True))
         layers.append(pdk.Layer("TextLayer", marks, id="labels", get_position=["lon", "lat"], get_text="n", get_size=13,
                                 get_color=[11, 18, 32, 255], font_weight=800, get_alignment_baseline="'center'"))
+        # callout next to each marker: when it happened and what changed
+        layers.append(pdk.Layer("TextLayer", marks, id="callouts", get_position=["lon", "lat"], get_text="label", get_size=12,
+                                get_color=[230, 237, 246, 255], get_text_anchor="'start'", get_alignment_baseline="'center'",
+                                get_pixel_offset=[30, 0], background=True, get_background_color=[18, 27, 45, 230],
+                                get_border_color="ring", get_border_width=1, background_padding=[8, 5, 8, 5],
+                                font_family="'Inter, sans-serif'", line_height=1.3))
     src = pts if len(pts) else pd.DataFrame(marks)
     span = max(float(src["lat"].max() - src["lat"].min()), float(src["lon"].max() - src["lon"].min()), 0.004)
-    zoom = max(9.5, min(15.0, math.log2(360 / span) - 1.6))
-    view = pdk.ViewState(latitude=float((src["lat"].max() + src["lat"].min()) / 2),
-                         longitude=float((src["lon"].max() + src["lon"].min()) / 2), zoom=zoom, pitch=0)
+    zoom = max(9.5, min(15.0, math.log2(360 / span) - 2.0))
+    # shift the view east so the labels to the right of the markers stay on screen
+    lon_c = float((src["lon"].max() + src["lon"].min()) / 2) + (0.35 * 360 / 2 ** zoom if marks else 0.0)
+    view = pdk.ViewState(latitude=float((src["lat"].max() + src["lat"].min()) / 2), longitude=lon_c, zoom=zoom, pitch=0)
     return pdk.Deck(layers=layers, initial_view_state=view, map_style="dark", map_provider="carto",
                     tooltip={"text": "{tip}", "style": {"backgroundColor": T.SURFACE_2, "color": T.TEXT}})
 
 
 # ------------------------------------------------------------------ charts
-def _shade(fig: go.Figure, details: List[Dict]) -> None:
+def _shade(fig: go.Figure, details: List[Dict], d: pd.DataFrame | None = None, col: str | None = None,
+           metric: str | None = None) -> None:
+    """Shade each alert and, where this chart's signal was part of it, point at it with a short explanation."""
+    k = 0
     for i, a in enumerate(details, 1):
         c = T.TIERS[a["_tier"]]["color"]
         fig.add_vrect(x0=a["start"], x1=a["end"], fillcolor=c, opacity=0.18, line_width=0)
         fig.add_annotation(x=a["start"], y=0.98, yref="paper", text=str(i), showarrow=False, yanchor="top", xanchor="left",
                            font=dict(color=T.BG, size=11), bgcolor=c, borderpad=3)
+        note = ins.chart_note(i, a, metric) if metric else ""
+        if not note or d is None or col not in d:
+            continue
+        seg = d[(d["t"] >= a["start"]) & (d["t"] <= a["end"])][col].dropna()
+        if seg.empty:
+            continue
+        mid = pd.Timestamp(a["start"]) + (pd.Timestamp(a["end"]) - pd.Timestamp(a["start"])) / 2
+        up = metric != "spo2"
+        fig.add_annotation(x=mid, y=float(seg.median()), text=note, showarrow=True, arrowhead=2, arrowsize=1, arrowwidth=1.5,
+                           arrowcolor=c, ax=60 if k % 2 == 0 else -60, ay=-55 if up else 45, align="left",
+                           bgcolor=T.SURFACE_2, bordercolor=c, borderwidth=1, borderpad=5, font=dict(size=11, color=T.TEXT))
+        k += 1
 
 
 def _truth(fig: go.Figure, ev: pd.DataFrame) -> None:
@@ -156,7 +183,7 @@ def _charts(d: pd.DataFrame, details: List[Dict], ev: pd.DataFrame) -> None:
     if "exp_hr" in d and d["exp_hr"].notna().any():
         fig.add_trace(go.Scatter(x=t, y=d["exp_hr"], mode="lines", name="Expected for you", line=dict(color=T.AQUA, width=1.5, dash="dot")))
     fig.add_trace(go.Scatter(x=t, y=d["hr"], mode="lines", name="Your heart rate", line=dict(color=T.MAGENTA, width=1.6)))
-    _shade(fig, details)
+    _shade(fig, details, d, "hr", "hr")
     _truth(fig, ev)
     T.plot(fig, key="p_hr")
     T.how_to_read("The pink line is your heart rate. The green band is what is normal for you at that time of day and activity "
@@ -169,7 +196,7 @@ def _charts(d: pd.DataFrame, details: List[Dict], ev: pd.DataFrame) -> None:
         if "exp_hrv" in d and d["exp_hrv"].notna().any():
             fig.add_trace(go.Scatter(x=t, y=d["exp_hrv"], mode="lines", name="Your usual", line=dict(color=T.MUTED, width=1.5, dash="dot")))
         fig.add_trace(go.Scatter(x=t, y=d["hrv"], mode="lines", name="HRV", line=dict(color=T.AQUA, width=1.4)))
-        _shade(fig, details)
+        _shade(fig, details, d, "hrv", "lnhrv")
         T.plot(fig, key="p_hrv")
         T.how_to_read("HRV is the tiny variation between heartbeats. Higher usually means relaxed and recovered; "
                       "a drop below your dotted usual line can mean stress, poor sleep or illness.")
@@ -181,7 +208,7 @@ def _charts(d: pd.DataFrame, details: List[Dict], ev: pd.DataFrame) -> None:
         fig.add_hline(y=ins.SPO2_LOW, line=dict(color=T.CRITICAL, dash="dash", width=1.2), annotation_text="check if it stays below 94%",
                       annotation_position="bottom left")
         fig.add_trace(go.Scatter(x=t, y=d["spo2"], mode="lines", name="SpO₂", line=dict(color=T.BLUE, width=1.4)))
-        _shade(fig, details)
+        _shade(fig, details, d, "spo2", "spo2")
         lo = d["spo2"].min() if d["spo2"].notna().any() else 90
         fig.update_yaxes(range=[min(88, (lo or 90) - 1), 100.5])
         T.plot(fig, key="p_spo2")
@@ -197,7 +224,7 @@ def _charts(d: pd.DataFrame, details: List[Dict], ev: pd.DataFrame) -> None:
     fig.add_hline(y=ins.FLAG_SCORE, line=dict(color=T.CRITICAL, dash="dash", width=1.2), annotation_text="unusual",
                   annotation_position="top left")
     fig.add_trace(go.Scatter(x=t, y=d["S"], mode="lines", name="Score", line=dict(color=T.TEXT, width=1.2)))
-    _shade(fig, details)
+    _shade(fig, details, d, "S", "score")
     fig.update_yaxes(range=[0, top])
     T.plot(fig, key="p_score")
     T.how_to_read("One number that combines how far heart rate, HRV and blood oxygen are from your normal, after removing the part "
@@ -271,7 +298,8 @@ def render(src) -> None:
             st.pydeck_chart(deck, height=380, key="p_map")
             T.html("<div class='ev-legend'>" + "".join(T.pill(t) for t in ("NONE", "INFO", "WATCH", "ELEVATED", "HIGH")) + "</div>")
             T.how_to_read("The blue line is where you went. Small dots are your readings, coloured by how unusual they were. "
-                          "Big numbered circles mark where each alert started; the numbers match the cards and graphs below.")
+                          "Each numbered circle marks the area where an unusual stretch started, with a label saying when and what "
+                          "changed. The numbers match the cards and the graphs below. Hover a circle for more.")
     with right:
         T.section("What you can do", "🧭")
         T.actions(acts)

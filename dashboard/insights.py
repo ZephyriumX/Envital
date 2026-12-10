@@ -68,33 +68,86 @@ def _num(x) -> Optional[float]:
 
 # ===================================================================== person: status, what's off, actions
 METRIC_TEXT = {
-    "hr": ("Heart rate", "bpm", {+1: "your heart was beating faster than it normally does at this time and activity",
-                                 -1: "your heart was beating slower than it normally does at this time and activity"}),
-    "lnhrv": ("Heart rate variability (HRV)", "ms", {-1: "lower HRV often goes with stress, tiredness, poor sleep or the start of an illness",
-                                                     +1: "HRV was higher than usual, which is usually not a concern"}),
-    "spo2": ("Blood oxygen (SpO₂)", "%", {-1: "less oxygen in your blood than usual",
-                                         +1: "blood oxygen was higher than usual, which is not a concern"}),
+    "hr": ("heart rate", "beats a minute"),
+    "lnhrv": ("heart rate variability (HRV)", "ms"),
+    "spo2": ("blood oxygen", "%"),
 }
+MEANING = {
+    ("hr", "higher"): "Your heart was working a little harder than it usually does at this time. Common everyday causes: a late "
+                      "meal or drink, caffeine, stress, a warm room, or your body fighting off a cold.",
+    ("hr", "lower"): "Your heart was beating more slowly than usual. On its own this is rarely a concern, especially if you feel fine.",
+    ("lnhrv", "lower"): "HRV is the natural tiny variation between heartbeats; it tends to dip when you're tired, stressed or run down.",
+    ("lnhrv", "higher"): "HRV was higher than usual, which is generally a good sign.",
+    ("spo2", "lower"): "Watches often read oxygen a little low when they slip or your hands are cold, so it's worth re-checking.",
+    ("spo2", "higher"): "Blood oxygen was higher than usual, which is fine.",
+}
+STATE_WORD = {"sleep": "while you slept", "rest": "while you were resting", "light": "during light activity",
+              "vigorous": "while you exercised", "recovery": "after exercise"}
+
+
+def _main_state(detail: Dict) -> str:
+    mix = detail.get("state_mix") or {}
+    return STATE_WORD.get(max(mix, key=mix.get), "") if mix else ""
+
+
+def duration_words(minutes) -> str:
+    m = int(_num(minutes) or 0)
+    if m < 60:
+        return f"{m} minutes"
+    h = m / 60
+    return f"about {h:.0f} hour{'s' if round(h) != 1 else ''}" if h >= 1.5 else "about an hour"
 
 
 def whats_off(detail: Dict) -> List[Dict]:
-    """The signals that were clearly away from the person's usual during an alert, strongest first."""
+    """The signals that were clearly away from the person's usual during an alert, strongest first, in everyday words."""
     out = []
+    state = _main_state(detail)
     for key, m in (detail.get("metrics") or {}).items():
         if key not in METRIC_TEXT or not m:
             continue
         obs, exp, z = _num(m.get("observed")), _num(m.get("expected")), _num(m.get("z_raw"))
         if obs is None or exp is None or z is None or z < 2:
             continue
-        name, unit, meaning = METRIC_TEXT[key]
-        sign = 1 if obs >= exp else -1
+        name, unit = METRIC_TEXT[key]
+        direction = "higher" if obs >= exp else "lower"
         diff = abs(obs - exp)
-        size = "a very large" if z >= 6 else "a large" if z >= 4 else "a clear"
+        amount = "much" if z >= 6 else "noticeably" if z >= 4 else "a bit"
         fmt = (lambda v: f"{v:.1f}") if key == "spo2" else (lambda v: f"{v:.0f}")
-        out.append({"metric": key, "name": name, "z": z, "direction": "higher" if sign > 0 else "lower",
-                    "text": (f"{name} was {fmt(obs)} {unit}, {fmt(diff)} {unit} {'higher' if sign > 0 else 'lower'} than your usual "
-                             f"{fmt(exp)} {unit}: {size} change for you. In plain words: {meaning[sign]}.")})
+        if key == "hr":
+            gap = (f"about {fmt(diff)} extra beats every minute" if direction == "higher"
+                   else f"about {fmt(diff)} fewer beats every minute")
+        elif key == "spo2":
+            gap = f"{fmt(diff)} points {direction}"
+        else:
+            gap = f"{fmt(diff)} {unit} {direction}"
+        text = (f"Your {name} was {fmt(obs)} {unit}{' ' + state if state else ''}. You're usually around {fmt(exp)}, "
+                f"so it was {amount} {direction} than normal for you ({gap}). {MEANING[(key, direction)]}")
+        short = {"hr": f"heart rate ~{fmt(diff)} beats/min {direction}", "spo2": f"oxygen {fmt(diff)} points {direction}",
+                 "lnhrv": f"HRV {fmt(diff)} ms {direction}"}[key]
+        out.append({"metric": key, "name": name, "z": z, "direction": direction, "text": text, "short": short})
     return sorted(out, key=lambda x: -x["z"])
+
+
+def friendly_headline(detail: Dict) -> str:
+    off = whats_off(detail)
+    names = [o["name"] for o in off][:2]
+    what = " and ".join(names) if names else "readings"
+    state = _main_state(detail)
+    return (f"Your {what} {'were' if len(names) > 1 or not names else 'was'} different from your usual for "
+            f"{duration_words(detail.get('duration_min'))}{' ' + state if state else ''}.")
+
+
+def chart_note(n: int, detail: Dict, metric: str) -> str:
+    """A short callout for one alert on one chart, e.g. '1 · heart rate ~8 beats/min higher<br>while you slept'."""
+    off = {o["metric"]: o for o in whats_off(detail)}
+    state = _main_state(detail)
+    if metric in off:
+        body = off[metric]["short"]
+    elif metric == "score":
+        body = f"stayed above the line for {duration_words(detail.get('duration_min'))}"
+    else:
+        return ""
+    return f"<b>{n}</b> · {body}" + (f"<br>{state}" if state else "")
 
 
 def likely_reasons(detail: Dict) -> List[str]:
@@ -103,25 +156,25 @@ def likely_reasons(detail: Dict) -> List[str]:
     ctx = _num(detail.get("ctx_fraction")) or 0.0
     out = []
     if pm is not None and pm >= PM25_VERY_POOR:
-        out.append(f"The air was very polluted (PM2.5 about {pm:.0f} µg/m³, several times the safe level).")
+        out.append(f"The air was very polluted at the time (PM2.5 about {pm:.0f}), which can put extra load on the body.")
     elif pm is not None and pm >= PM25_POOR:
-        out.append(f"The air quality was poor (PM2.5 about {pm:.0f} µg/m³).")
+        out.append(f"The air quality was poor at the time (PM2.5 about {pm:.0f}).")
     if temp is not None and temp >= HOT:
-        out.append(f"It was hot (about {temp:.0f}°C), which raises heart rate on its own.")
+        out.append(f"It was hot (about {temp:.0f}°C). Heat alone makes the heart beat a little faster.")
     mix = detail.get("state_mix") or {}
     if mix:
         state = max(mix, key=mix.get)
-        wording = {"sleep": "It happened while you were asleep, when readings are normally at their calmest.",
-                   "rest": "It happened while you were resting, so exercise does not explain it.",
+        wording = {"sleep": "It happened while you slept, when readings are usually at their calmest, so even small changes stand out.",
+                   "rest": "It happened while you were resting, so exercise doesn't explain it.",
                    "light": "It happened during light activity.", "vigorous": "It happened during exercise.",
                    "recovery": "It happened while you were recovering after exercise."}
         if state in wording:
             out.append(wording[state])
     if detail.get("kind") == "context_associated_shift" or ctx >= 0.5:
-        out.append(f"About {ctx:.0%} of the change is explained by your surroundings, so it is most likely a reaction to heat or air, not a problem with you.")
+        out.append(f"About {ctx:.0%} of the change is explained by heat or air, so it's most likely just your body reacting to the weather.")
     elif ctx < 0.25:
-        out.append("Your surroundings explain little of it. Possible causes include stress, poor sleep, dehydration, the start of an "
-                   "illness, or a loose or badly-fitted sensor.")
+        out.append("The weather and air don't explain it, so it's more likely something everyday: a short night, stress, a late meal "
+                   "or drink, being a bit dehydrated, or the watch sitting loosely.")
     return out
 
 
@@ -135,19 +188,21 @@ def actions_for(tier: str, guardrail: bool = False, metrics: Sequence[str] = (),
     pm, temp = _num(env.get("pm25")), _num(env.get("ambient_temp"))
     out: List[Dict] = []
     if guardrail or tier == "HIGH":
-        out.append(_act("🩺", "Talk to a doctor soon",
-                        "This change was strong and lasted a long time. If it happens again, or you feel breathless, dizzy, "
-                        "faint or have chest pain, get medical advice. In an emergency call 112."))
+        out.append(_act("🩺", "Consider a quick check with a doctor",
+                        "This change was bigger and lasted longer than usual. It may well be nothing, but if it happens again or "
+                        "you don't feel quite right, a check-up is sensible. If you ever feel breathless, faint or have chest pain, "
+                        "get help straight away (112)."))
     elif tier == "ELEVATED":
         out.append(_act("🛋️", "Take it easy today",
-                        "Skip hard workouts, rest and drink water. If you also feel unwell, or it keeps happening, see a doctor."))
+                        "Choose lighter activity, drink some water and aim for a good sleep tonight. If it keeps happening or you feel unwell, "
+                        "mention it to a doctor."))
     elif tier == "WATCH":
         out.append(_act("👀", "Keep an eye on it",
-                        "One unusual stretch is often nothing. Rest well tonight and check whether it shows up again tomorrow."))
+                        "One unusual stretch is usually nothing to worry about. Rest well and see whether it shows up again."))
     if "spo2" in metrics:
         out.append(_act("🫁", "Re-check your blood oxygen",
-                        f"Sit still, warm your hands and make sure the watch is snug. If readings stay below {SPO2_LOW:.0f}%, "
-                        "talk to a doctor."))
+                        f"Sit still for a minute, warm your hands and make sure the watch is snug. If it keeps reading below "
+                        f"{SPO2_LOW:.0f}%, mention it to a doctor."))
     if "hr" in metrics:
         out.append(_act("💧", "Hydrate and slow down",
                         "Drink water, cut back on caffeine and alcohol today, and take a few minutes of slow breathing."))
@@ -186,12 +241,14 @@ def person_status(alerts: pd.DataFrame) -> Dict:
     worst = act.loc[act["tier"].map(TIER_RANK).idxmax()]
     n = len(act)
     tier = worst["tier"]
-    title = {"WATCH": "Something to keep an eye on", "ELEVATED": "Your body was under strain",
-             "HIGH": "Something needs your attention"}[tier]
+    title = {"WATCH": "Mostly normal, with one small change", "ELEVATED": "Mostly normal, but your body seemed a bit stressed",
+             "HIGH": "Mostly normal, with one change worth checking"}[tier]
+    if n > 1:
+        title = title.replace("one small change", "a few small changes").replace("one change", "some changes")
     return {"tier": tier, "title": title,
-            "text": f"We found {n} stretch{'es' if n != 1 else ''} of time when your body behaved differently from your normal. "
-                    f"The most serious was on {when(worst['start'])}. The cards below show what changed, where you were, "
-                    f"and what you can do."}
+            "text": f"We found {n} stretch{'es' if n != 1 else ''} of time when your readings were different from your usual pattern "
+                    f"(the biggest on {when(worst['start'])}). Changes like this are common and often have everyday causes. "
+                    f"Below you'll see what changed, where you were, and a few simple things you can do."}
 
 
 # ===================================================================== chart narratives

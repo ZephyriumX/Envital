@@ -23,11 +23,11 @@ def test_whats_off_orders_by_strength_and_skips_small_changes():
 
 def test_actions_escalate_with_tier_and_guardrail():
     high = ins.actions_for("HIGH", metrics=["spo2"], env={"pm25": 120, "ambient_temp": 37})
-    assert high[0]["title"].startswith("Talk to a doctor")
+    assert high[0]["title"].startswith("Consider a quick check")
     titles = {a["title"] for a in high}
     assert {"Re-check your blood oxygen", "Protect yourself from the air", "Stay cool"} <= titles
     assert len(high) <= 5
-    assert ins.actions_for("WATCH", guardrail=True)[0]["title"].startswith("Talk to a doctor")
+    assert ins.actions_for("WATCH", guardrail=True)[0]["title"].startswith("Consider a quick check")
     calm = ins.actions_for("NONE")
     assert calm[0]["title"] == "Keep your habits"
 
@@ -73,3 +73,13 @@ def test_chart_stories_handle_data():
     assert "10 minutes" in ins.spo2_story(d)
     assert "25%" in ins.score_story(d)
     assert "PM2.5" in ins.env_story(d)
+
+
+def test_wording_is_plain_and_explains_numbers():
+    d = {"metrics": {"hr": {"observed": 64, "expected": 55, "z_raw": 3.1}}, "state_mix": {"sleep": 0.9, "rest": 0.1},
+         "duration_min": 480}
+    text = ins.whats_off(d)[0]["text"]
+    assert "while you slept" in text and "extra beats every minute" in text and "usually around 55" in text
+    assert "robust" not in text and "SD" not in text
+    assert ins.friendly_headline(d) == "Your heart rate was different from your usual for about 8 hours while you slept."
+    assert "beats/min higher" in ins.chart_note(1, d, "hr") and ins.chart_note(1, d, "spo2") == ""
