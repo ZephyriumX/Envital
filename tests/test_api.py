@@ -73,6 +73,11 @@ async def _scenario():
             out["recovery"] = (await c.get("/users/user_1/recovery", headers=_h(admin))).json()
             out["heatmap"] = (await c.get("/city_heatmap", headers=_h(admin))).json()
             out["heatmap_user"] = (await c.get("/city_heatmap", headers=_h(alice))).json()
+            tile = out["heatmap"]["features"][0]["properties"]["h3_index"]
+            out["region_admin"] = (await c.get(f"/regions/{tile}", headers=_h(admin))).json()
+            out["region_user"] = (await c.get(f"/regions/{tile}", headers=_h(alice)))
+            out["region_bad"] = (await c.get("/regions/not-a-cell", headers=_h(admin))).status_code
+            out["region_anon"] = (await c.get(f"/regions/{tile}")).status_code
             out["points"] = (await c.get("/points", params={"min_tier": 2}, headers=_h(admin))).json()
             out["points_user"] = (await c.get("/points", headers=_h(alice))).json()
             out["clusters"] = (await c.get("/clusters", headers=_h(admin))).json()
@@ -170,6 +175,18 @@ def test_geo_endpoints(api):
     assert all(t["properties"]["count"] % 10 == 0 for t in api["heatmap_user"]["features"])   # coarsened
     assert api["points"]["type"] == "FeatureCollection"
     assert api["clusters"]["type"] == "FeatureCollection"
+
+
+def test_region_detail(api):
+    r = api["region_admin"]
+    assert r["region"]["windows"] > 0 and r["city"]["windows"] >= r["region"]["windows"]
+    assert len(r["hourly"]) == 24 and 0 <= (r["region"]["flagged_share"] or 0) <= 1
+    assert len(r["neighbours"]) == 6
+    assert "flagged_share" in api["heatmap"]["features"][0]["properties"]
+    assert api["region_user"].status_code in (200, 404)           # 404 when the tile is below the k-anonymity floor
+    if api["region_user"].status_code == 200:
+        assert api["region_user"].json()["region"]["windows"] % 10 == 0
+    assert api["region_bad"] == 422 and api["region_anon"] == 401
 
 
 def test_research_and_interop(api):
