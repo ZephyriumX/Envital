@@ -1,137 +1,77 @@
-# backend/database.py
+"""Async database layer.
+
+* Default: local SQLite (``sqlite+aiosqlite``) so the whole project runs with zero setup.
+* Production: set ``DATABASE_URL`` to a Postgres URL.  ``postgres://`` and ``postgresql://``
+  (what Render / Neon / Supabase hand out) are rewritten to the asyncpg driver automatically.
+"""
+from __future__ import annotations
+
 import os
-from typing import Generator, AsyncGenerator, Optional
+from typing import AsyncGenerator
 
 from dotenv import load_dotenv
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import declarative_base
 
-# SQLAlchemy imports
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base
-from sqlalchemy.exc import SQLAlchemyError
-
-# Async SQLAlchemy
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
-from sqlalchemy.orm import sessionmaker as async_sessionmaker
-
-# Load environment variables from project .env
 load_dotenv()
 
-# -----------------------------------------------------------------------------
-# Configuration
-# -----------------------------------------------------------------------------
-# You can either set DATABASE_URL explicitly in .env or assemble from parts.
-# Example .env:
-# DB_USER=geouser
-# DB_PASS=geopass
-# DB_HOST=localhost
-# DB_PORT=5432
-# DB_NAME=geoa
-# DATABASE_URL=postgresql+asyncpg://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}
-DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv(
-    "SQLALCHEMY_DATABASE_URL",
-    None,
-)
 
-# If DATABASE_URL is not provided, fallback to sqlite local DB for quick dev.
-if not DATABASE_URL:
-    SQLITE_PATH = os.getenv("SQLITE_PATH", "./envital.db")
-    DATABASE_URL = f"sqlite:///{SQLITE_PATH}"
+def _split(url: str):
+    base, _, query = url.partition("?")
+    return base, [q for q in query.split("&") if q]
 
-# -----------------------------------------------------------------------------
-# Engine creation: create sync and async engines depending on scheme
-# -----------------------------------------------------------------------------
-# Detect whether async driver is used (asyncpg)
-IS_ASYNC = "asyncpg" in DATABASE_URL or DATABASE_URL.startswith("postgresql+asyncpg")
 
-# --- Sync engine / Session (for legacy sync code or simple scripts) ---
-# Provide connect_args for sqlite (avoid thread issues)
-sync_connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-SyncEngine = create_engine(
-    DATABASE_URL.replace("+asyncpg", "") if IS_ASYNC else DATABASE_URL,
-    pool_pre_ping=True,
-    connect_args=sync_connect_args,
-)
+def normalise_url(url: str | None) -> str:
+    """Async URL for the app (aiosqlite / asyncpg)."""
+    if not url:
+        path = os.getenv("SQLITE_PATH", "./envital.db")
+        return f"sqlite+aiosqlite:///{path}"
+    if url.startswith("sqlite:///") and "aiosqlite" not in url:
+        return url.replace("sqlite:///", "sqlite+aiosqlite:///", 1)
+    if url.startswith(("postgres://", "postgresql://", "postgresql+psycopg2://")):
+        url = "postgresql+asyncpg://" + url.split("://", 1)[1]
+    if url.startswith("postgresql+asyncpg"):
+        base, params = _split(url)
+        ssl = any(p.startswith("sslmode=") and p.split("=", 1)[1] not in ("disable", "allow", "prefer") for p in params)
+        # asyncpg does not understand libpq-only parameters (sslmode, channel_binding, ...)
+        params = [p for p in params if not p.startswith(("sslmode=", "channel_binding="))]
+        if ssl and not any(p.startswith("ssl=") for p in params):
+            params.append("ssl=require")
+        url = base + ("?" + "&".join(params) if params else "")
+    return url
 
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=SyncEngine)
 
-# --- Async engine / Session (for FastAPI async endpoints) ---
-AsyncEngine = None
-AsyncSessionLocal = None
-if IS_ASYNC:
-    # create_async_engine expects an async URL like postgresql+asyncpg://...
-    AsyncEngine = create_async_engine(DATABASE_URL, future=True, echo=False, pool_pre_ping=True)
-    AsyncSessionLocal = async_sessionmaker(bind=AsyncEngine, class_=AsyncSession, expire_on_commit=False) # type: ignore
+DATABASE_URL = normalise_url(os.getenv("DATABASE_URL"))
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
-# Declarative base (single Base used by models)
+engine_kwargs = {"future": True, "echo": False}
+if not IS_SQLITE:
+    engine_kwargs["pool_pre_ping"] = True
+engine = create_async_engine(DATABASE_URL, **engine_kwargs)
+SessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 Base = declarative_base()
 
-# -----------------------------------------------------------------------------
-# FastAPI dependencies
-# -----------------------------------------------------------------------------
-def get_db() -> Generator:
-    """
-    Sync DB session dependency for FastAPI endpoints that use sync SQLAlchemy Session.
-    Usage:
-        def endpoint(db: Session = Depends(get_db)):
-            ...
-    """
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        try:
-            db.close()
-        except SQLAlchemyError:
-            pass
 
-
-async def get_async_session() -> AsyncGenerator:
-    """
-    Async DB session dependency for FastAPI endpoints that use AsyncSession.
-    Usage:
-        async def endpoint(db: AsyncSession = Depends(get_async_session)):
-            ...
-    """
-    if AsyncSessionLocal is None:
-        raise RuntimeError("Async engine/session not configured. Ensure DATABASE_URL uses asyncpg.")
-    async with AsyncSessionLocal() as session: # type: ignore # type: ignore
+async def get_session() -> AsyncGenerator[AsyncSession, None]:
+    async with SessionLocal() as session:
         yield session
 
 
-# -----------------------------------------------------------------------------
-# Helpers to create tables (sync + async)
-# -----------------------------------------------------------------------------
-def create_tables() -> None:
-    """
-    Create all tables (synchronous). Use for quick local dev when using sync engine.
-    """
-    Base.metadata.create_all(bind=SyncEngine)
-
-
-async def create_tables_async() -> None:
-    """
-    Create all tables using the async engine. Useful in async test setup or startup scripts.
-    """
-    if AsyncEngine is None:
-        raise RuntimeError("Async engine not configured. Set DATABASE_URL to use asyncpg.")
-    # Use run_sync to execute sync metadata.create_all in the async engine's connection
-    async with AsyncEngine.begin() as conn:
+async def init_db() -> None:
+    """Create tables if missing (Alembic is the source of truth for production schema changes)."""
+    from backend import models  # noqa: F401  (register tables)
+    async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
 
-# -----------------------------------------------------------------------------
-# Quick CLI test (execute with: python -m backend.database)
-# -----------------------------------------------------------------------------
-if __name__ == "__main__":
-    import asyncio
-    print("DATABASE_URL =", DATABASE_URL)
-    print("IS_ASYNC =", IS_ASYNC)
-
-    # Quick smoke test: try to create tables
-    if IS_ASYNC:
-        print("Creating tables (async)...")
-        asyncio.run(create_tables_async())
-    else:
-        print("Creating tables (sync)...")
-        create_tables()
-    print("Done.")
+def sync_url() -> str:
+    """Sync (psycopg2 / sqlite) URL for Alembic, derived from the *original* DATABASE_URL."""
+    raw = os.getenv("DATABASE_URL")
+    if not raw:
+        return DATABASE_URL.replace("+aiosqlite", "")
+    if raw.startswith("sqlite"):
+        return raw.replace("+aiosqlite", "")
+    rest = raw.split("://", 1)[1]
+    base, params = _split("x://" + rest)
+    params = [p for p in params if not p.startswith("ssl=")]
+    return "postgresql+psycopg2://" + base.split("://", 1)[1] + ("?" + "&".join(params) if params else "")

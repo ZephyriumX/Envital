@@ -1,13 +1,38 @@
-version: "3.8"
+# Local full stack:  docker compose up --build
+#   API        http://localhost:8000/docs
+#   Dashboard  http://localhost:8501   (reads the API)
 services:
   db:
-    image: timescale/timescaledb:latest-pg14
-    container_name: geoa_db
+    image: postgres:16-alpine
     environment:
-      POSTGRES_USER: geouser
-      POSTGRES_PASSWORD: geopass
-      POSTGRES_DB: geoa
-    ports:
-      - "5432:5432"
-    volumes:
-      - ./pgdata:/var/lib/postgresql/data
+      POSTGRES_USER: envital
+      POSTGRES_PASSWORD: envital
+      POSTGRES_DB: envital
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U envital"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://envital:envital@db:5432/envital
+      ENABLE_DEMO_SEED: "true"
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["8000:8000"]
+
+  dashboard:
+    image: python:3.13-slim
+    working_dir: /app
+    volumes: [".:/app"]
+    command: sh -c "pip install -q -r dashboard/requirements.txt && streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0"
+    environment:
+      ENVITAL_API_URL: http://api:8000
+    depends_on: [api]
+    ports: ["8501:8501"]
+
+volumes:
+  pgdata:

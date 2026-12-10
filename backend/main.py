@@ -1,43 +1,47 @@
-# backend/main.py
+"""Envital+ FastAPI application."""
+from __future__ import annotations
+
+import logging
 import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-import logging
 
-from backend import models   # ensure model classes are imported so metadata is populated
-from backend.database import create_tables_async  # async helper
-from backend.routes import router as api_router   # your API routes
+from backend.clustering import router as clustering_router
+from backend.database import init_db
+from backend.routes import router as api_router
+from envital_core import DISCLAIMER, __version__
 
-logger = logging.getLogger("uvicorn.error")
+logger = logging.getLogger("envital.api")
 
-app = FastAPI(title="EnVital GeoAware API")
 
-# CORS (dev: allow all; restrict in prod)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_db()
+    logger.info("database ready")
+    yield
+
+
+app = FastAPI(
+    title="Envital+ API",
+    version=__version__,
+    description="Context-aware wearable anomaly detection (research prototype, not a medical device). " + DISCLAIMER,
+    lifespan=lifespan,
 )
 
-# Expose routes at the root (so /points and /city_heatmap work)
-app.include_router(api_router, prefix="")
+origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 
-# Startup event to create tables using async engine
-@app.on_event("startup")
-async def startup_event():
-    try:
-        await create_tables_async()
-        logger.info("Database tables ensured (async).")
-    except Exception as e:
-        logger.exception("Failed to create/ensure DB tables on startup: %s", e)
+app.include_router(api_router)
+app.include_router(clustering_router)
 
-# Health & root helpers
-@app.get("/health")
+
+@app.get("/health", tags=["meta"])
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "version": __version__}
 
-@app.get("/")
+
+@app.get("/", tags=["meta"])
 async def root():
-    return {"message": "EnVital GeoAware API. See /docs for Swagger UI."}
+    return {"name": "Envital+ API", "version": __version__, "docs": "/docs", "disclaimer": DISCLAIMER}
