@@ -2,7 +2,7 @@
 
 Ingest      POST /ingest_event, POST /ingest_batch
 Analysis    POST /analyze, GET /alerts, GET /alerts/{id}, GET /users, GET /users/{id}/status|timeline|recovery
-Geo         GET /points, GET /city_heatmap, GET /clusters
+Geo         GET /points, GET /city_heatmap, GET /regions/{tile_id}, GET /clusters
 Research    GET /analysis/environment, GET /config
 Interop     GET /evacusense/health_risk   (interface contract only; not integrated)
 Demo        POST /demo/seed               (generate labelled synthetic data into the DB)
@@ -21,7 +21,7 @@ import h3
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
-from sqlalchemy import func, insert, select
+from sqlalchemy import case, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend import cache
@@ -34,6 +34,7 @@ from backend.settings import settings
 from envital_core import Config, DISCLAIMER
 from envital_core.alerts import TIER_ORDER
 from envital_core.evacusense import build_health_risk_payload
+from envital_core.regions import coarsen, region_profile
 
 logger = logging.getLogger("envital.api")
 router = APIRouter()
@@ -233,13 +234,13 @@ async def user_timeline(user_id: str, hours: int = Query(48, ge=1, le=720), acc:
     start = as_utc(end) - timedelta(hours=hours)
     W = UserWindow
     rows = (await session.execute(select(W.window_start, W.hr_mean, W.hrv_mean, W.spo2_mean, W.baseline_hr_hour, W.anomaly_score,
-                                         W.tier_rank, W.ambient_temp_mean, W.pm25_mean, W.steps_sum, W.anomaly_flags)
+                                         W.tier_rank, W.ambient_temp_mean, W.pm25_mean, W.steps_sum, W.anomaly_flags, W.lat_mean, W.lon_mean)
                                   .where(W.user_id == user_id, W.window_start >= start).order_by(W.window_start))).all()
     return {"user_id": user_id, "windows": [{
         "t": as_utc(r.window_start).isoformat(), "hr": r.hr_mean, "hrv": r.hrv_mean, "spo2": r.spo2_mean,
         "expected_hr": r.baseline_hr_hour, "score": r.anomaly_score, "tier_rank": r.tier_rank,
         "temp": r.ambient_temp_mean, "pm25": r.pm25_mean, "steps": r.steps_sum,
-        "state": (r.anomaly_flags or {}).get("state")} for r in rows]}
+        "state": (r.anomaly_flags or {}).get("state"), "lat": r.lat_mean, "lon": r.lon_mean} for r in rows]}
 
 
 @router.get("/users/{user_id}/recovery", tags=["users"])
@@ -310,14 +311,15 @@ async def _heatmap(session: AsyncSession, is_admin: bool, hours: int, limit: int
     start = end - timedelta(hours=hours)
     stmt = (select(UserWindow.tile_id, func.count(), func.count(func.distinct(UserWindow.user_id)), func.avg(UserWindow.hr_mean),
                    func.avg(UserWindow.spo2_mean), func.avg(UserWindow.anomaly_score), func.max(UserWindow.tier_rank),
-                   func.avg(UserWindow.pm25_mean), func.avg(UserWindow.ambient_temp_mean))
+                   func.avg(UserWindow.pm25_mean), func.avg(UserWindow.ambient_temp_mean),
+                   func.avg(case((UserWindow.tier_rank >= 2, 1.0), else_=0.0)), func.avg(UserWindow.hrv_mean))
             .where(UserWindow.tile_id.isnot(None), UserWindow.window_start >= start).group_by(UserWindow.tile_id))
     if not is_admin:
         stmt = stmt.having(func.count(func.distinct(UserWindow.user_id)) >= settings.min_tile_users)
     stmt = stmt.limit(limit)
     inv = {v: k for k, v in TIER_ORDER.items()}
     feats = []
-    for tile, n, users, hr, spo2, score, tier, pm, temp in (await session.execute(stmt)).all():
+    for tile, n, users, hr, spo2, score, tier, pm, temp, flagged, hrv in (await session.execute(stmt)).all():
         try:
             geom = tile_polygon(tile)
         except Exception:
@@ -325,12 +327,48 @@ async def _heatmap(session: AsyncSession, is_admin: bool, hours: int, limit: int
             continue
         if not is_admin:
             n, hr, spo2, score = _coarse(n, 10), _coarse(hr, 2), _coarse(spo2, 0.5), _coarse(score, 0.25)
-            pm, temp = _coarse(pm, 5), _coarse(temp, 1)
+            pm, temp, flagged, hrv = _coarse(pm, 5), _coarse(temp, 1), _coarse(flagged, 0.02), _coarse(hrv, 1)
+        lat, lon = h3.cell_to_latlng(tile)
         feats.append({"type": "Feature", "geometry": geom, "properties": {
             "h3_index": tile, "resolution": H3_RES, "count": n, "users": users, "avg_hr": hr, "avg_spo2": spo2,
             "avg_deviation_score": score, "max_tier": inv.get(tier or 0, "NONE"), "max_tier_rank": tier or 0,
-            "avg_pm25": pm, "avg_temp": temp}})
+            "avg_pm25": pm, "avg_temp": temp, "flagged_share": flagged, "avg_hrv": hrv,
+            "lat": round(lat, 5), "lon": round(lon, 5)}})
     return {"type": "FeatureCollection", "features": feats}
+
+
+@router.get("/regions/{tile_id}", tags=["geo"])
+async def region_detail(tile_id: str, hours: int = Query(24 * 14, ge=1, le=24 * 60),
+                        acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    """One H3 tile compared with the whole city: alert rate, vitals, air and heat, hour-of-day profile.
+
+    Same privacy rules as the heatmap: non-admins need MIN_TILE_USERS distinct people in the tile, get fixed
+    time buckets and coarsened values."""
+    if not h3.is_valid_cell(tile_id):
+        raise HTTPException(status_code=422, detail="tile_id must be an H3 cell")
+    if not acc.is_admin:
+        hours = min(PUBLIC_HEATMAP_HOURS, key=lambda b: abs(b - hours))
+    out = await cache.cached(("region", acc.is_admin, tile_id, hours), lambda: _region(session, acc.is_admin, tile_id, hours))
+    if out is None:
+        raise HTTPException(status_code=404, detail="not enough data in this area")
+    return out
+
+
+async def _region(session: AsyncSession, is_admin: bool, tile_id: str, hours: int):
+    end = await _as_of(session)
+    if end is None:
+        return None
+    W = UserWindow
+    cols = [W.user_id, W.window_start, W.tier_rank, W.hr_mean, W.hrv_mean, W.spo2_mean, W.pm25_mean,
+            W.ambient_temp_mean, W.anomaly_score.label("score"), W.tile_id]
+    rows = (await session.execute(select(*cols).where(W.window_start >= end - timedelta(hours=hours),
+                                                      W.tile_id.isnot(None)))).all()
+    city = pd.DataFrame(rows, columns=[c.key for c in cols])
+    tile = city[city["tile_id"] == tile_id]
+    if tile.empty or (not is_admin and tile["user_id"].nunique() < settings.min_tile_users):
+        return None
+    prof = region_profile(tile, city, tile_id)
+    return prof if is_admin else coarsen(prof)
 
 
 # ------------------------------------------------------------------ research / interop
