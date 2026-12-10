@@ -41,6 +41,8 @@ async def clusters(
         except Exception:
             raise HTTPException(status_code=400, detail="bbox must be min_lon,min_lat,max_lon,max_lat")
         stmt = stmt.where(UserWindow.lon_mean.between(a, c), UserWindow.lat_mean.between(b, d))
+    if not acc.is_admin:   # coarse clusters only: no tiny eps / single-window clusters around one person
+        eps_meters, min_samples = max(eps_meters, 250), max(min_samples, 5)
     rows = (await session.execute(stmt.limit(limit))).scalars().all()
     if not rows:
         return {"type": "FeatureCollection", "features": []}

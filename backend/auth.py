@@ -71,6 +71,8 @@ async def register(request: Request, body: RegisterIn, session: AsyncSession = D
     """Create an account and return an access token."""
     if not settings.allow_registration:
         raise HTTPException(status_code=403, detail="registration is closed")
+    if settings.admin_email and body.email.lower() == settings.admin_email:
+        raise HTTPException(status_code=409, detail="an account with this email already exists")
     acc = Account(id=new_id(), email=body.email.lower(), password_hash=hash_password(body.password),
                   display_name=body.display_name, is_admin=False, is_active=True, token_version=0)
     session.add(acc)
@@ -183,8 +185,10 @@ async def ensure_admin(session: AsyncSession) -> None:
                             display_name="Administrator", is_admin=True, is_active=True, token_version=0))
         logger.info("admin account created")
     elif not acc.is_admin:
-        acc.is_admin = True
-        logger.info("existing account promoted to admin")
+        # Never promote a self-registered account: someone else may have signed up with this address first.
+        logger.error("ADMIN_EMAIL belongs to an existing non-admin account; refusing to promote it. "
+                     "Use a different ADMIN_EMAIL or delete that account first.")
+        return
     try:
         await session.commit()
     except IntegrityError:   # another worker created it first

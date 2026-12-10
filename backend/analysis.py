@@ -164,7 +164,11 @@ async def run_analysis(session: AsyncSession, user_id: Optional[str] = None, cfg
         "alerts_info": int((res.alerts["kind"] == "context_associated_shift").sum()) if len(res.alerts) else 0,
         "as_of": raw["timestamp"].max().isoformat(),
     }
-    await session.execute(delete(AnalysisResult).where(AnalysisResult.key.in_(["last_run", "association"])))
+    if user_id is not None:          # a single user's re-analysis never touches population-level results
+        await session.commit()
+        return summary
+    stale = ["last_run"] + (["association"] if res.association is not None else [])
+    await session.execute(delete(AnalysisResult).where(AnalysisResult.key.in_(stale)))
     await session.execute(insert(AnalysisResult), [{"key": "last_run", "value": jsonable(summary)}])
     if res.association is not None:
         await session.execute(insert(AnalysisResult), [{"key": "association", "value": jsonable({

@@ -271,12 +271,23 @@ def tile_polygon(cell: str) -> Dict:
     return {"type": "Polygon", "coordinates": [coords]}
 
 
+# Non-admins get fixed time buckets and coarsened numbers, so comparing nearby ranges can't isolate one person.
+PUBLIC_HEATMAP_HOURS = (24, 24 * 7, 24 * 14, 24 * 30)
+
+
+def _coarse(v: Optional[float], step: float) -> Optional[float]:
+    return None if v is None else round(round(v / step) * step, 2)
+
+
 @router.get("/city_heatmap", tags=["geo"])
 async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int = Query(1000, ge=1, le=10000),
                        acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
     """H3 tiles with mean vitals, mean deviation score and the highest alert tier seen in the period.
 
-    Non-admins only see tiles with at least MIN_TILE_USERS distinct users (k-anonymity)."""
+    Non-admins only see tiles with at least MIN_TILE_USERS distinct users (k-anonymity), get ``hours``
+    snapped to a fixed bucket (1, 7, 14 or 30 days) and coarsened values."""
+    if not acc.is_admin:
+        hours = min(PUBLIC_HEATMAP_HOURS, key=lambda b: abs(b - hours))
     end = await _as_of(session)
     if end is None:
         return {"type": "FeatureCollection", "features": []}
@@ -296,6 +307,9 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
         except Exception:
             logger.warning("bad tile id %s", tile)
             continue
+        if not acc.is_admin:
+            n, hr, spo2, score = _coarse(n, 10), _coarse(hr, 2), _coarse(spo2, 0.5), _coarse(score, 0.25)
+            pm, temp = _coarse(pm, 5), _coarse(temp, 1)
         feats.append({"type": "Feature", "geometry": geom, "properties": {
             "h3_index": tile, "resolution": H3_RES, "count": n, "users": users, "avg_hr": hr, "avg_spo2": spo2,
             "avg_deviation_score": score, "max_tier": inv.get(tier or 0, "NONE"), "max_tier_rank": tier or 0,

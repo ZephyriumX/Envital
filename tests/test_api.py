@@ -26,6 +26,7 @@ async def _scenario():
             out["reg"] = r.status_code
             alice = r.json()["access_token"]
             out["reg_dup"] = (await c.post("/auth/register", json={"email": "alice@example.com", "password": "alice-pass-123"})).status_code
+            out["reg_admin_email"] = (await c.post("/auth/register", json={"email": "ADMIN@example.com", "password": "takeover-pass-1"})).status_code
             out["reg_weak"] = (await c.post("/auth/register", json={"email": "w@example.com", "password": "aaaaaaaaaa"})).status_code
             out["login_bad"] = (await c.post("/auth/login", data={"username": "alice@example.com", "password": "wrong-password"})).status_code
             out["login_unknown"] = (await c.post("/auth/login", data={"username": "nobody@example.com", "password": "whatever-123"})).status_code
@@ -77,6 +78,7 @@ async def _scenario():
             out["evac"] = (await c.get("/evacusense/health_risk", params={"active_within_min": 1440}, headers=_h(admin))).json()
             out["missing_alert"] = (await c.get("/alerts/does-not-exist", headers=_h(admin))).status_code
             out["analyze_own"] = (await c.post("/analyze", headers=_h(alice))).json()
+            out["env_after_user_analyze"] = (await c.get("/analysis/environment", headers=_h(alice))).status_code
             out["analyze_other"] = (await c.post("/analyze", params={"user_id": "user_1"}, headers=_h(alice))).status_code
             # --- password change revokes old tokens; account deletion removes data
             r = await c.post("/auth/change-password", json={"current_password": "bob-pass-1234", "new_password": "bob-new-pass-99"}, headers=_h(bob))
@@ -106,6 +108,7 @@ def test_auth_required(api):
 
 def test_accounts(api):
     assert api["reg"] == 201 and api["reg_dup"] == 409 and api["reg_weak"] == 422
+    assert api["reg_admin_email"] == 409          # nobody can pre-register the configured admin address
     assert api["login_bad"] == 401 and api["login_unknown"] == 401
     assert api["me"]["email"] == "alice@example.com" and api["me"]["is_admin"] is False
     assert api["pw_change"] == 200 and api["old_token_after_pw_change"] == 401
@@ -140,6 +143,7 @@ def test_ownership(api):
     assert api["alert_other_user"] == 404 and api["alerts_alice_spoof"] == 403 and api["status_other"] == 403
     assert all(a["user_id"] == api["me"]["id"] for a in api["alerts_alice"]["alerts"])
     assert all(f["properties"]["user_id"] == api["me"]["id"] for f in api["points_user"]["features"])
+    assert api["env_after_user_analyze"] == 200   # a user's own re-analysis keeps population results
     assert api["analyze_other"] == 403 and api["analyze_own"]["users"] in (0, 1)
 
 
@@ -161,6 +165,7 @@ def test_geo_endpoints(api):
     assert f and f[0]["geometry"]["type"] == "Polygon" and "max_tier" in f[0]["properties"]
     assert all(t["properties"]["users"] >= 2 for t in api["heatmap_user"]["features"])   # k-anonymity
     assert len(api["heatmap_user"]["features"]) <= len(f)
+    assert all(t["properties"]["count"] % 10 == 0 for t in api["heatmap_user"]["features"])   # coarsened
     assert api["points"]["type"] == "FeatureCollection"
     assert api["clusters"]["type"] == "FeatureCollection"
 
