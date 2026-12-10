@@ -6,7 +6,7 @@
 ![Postgres](https://img.shields.io/badge/DB-PostgreSQL%2016-336791)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**Live:** API docs — _https://envital-api.onrender.com/docs_ (link set at deploy) · Dashboard — _https://envital.streamlit.app_ (link set at deploy)
+**Live:** [API docs](https://envital-api.onrender.com/docs) · [Dashboard](https://envital.streamlit.app) (free tier: the API sleeps when idle, so the first request can take ~50 s)
 
 Envital+ combines **wearable physiology** (HR, HRV, SpO₂, sleep, activity) with **environmental context** (temperature, PM2.5/PM10, AQI, location) to flag *sustained, personally unusual* changes while avoiding alerts that heat, smog, exercise or sensor artifacts already explain.
 
