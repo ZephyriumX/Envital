@@ -1,10 +1,10 @@
 [theme]
 base = "dark"
-primaryColor = "#338ced"
-backgroundColor = "#0b1220"
-secondaryBackgroundColor = "#121b2d"
-textColor = "#e6edf6"
-borderColor = "#243250"
+primaryColor = "#219ebc"
+backgroundColor = "#0d1b2a"
+secondaryBackgroundColor = "#1b263b"
+textColor = "#e0e1dd"
+borderColor = "#34496a"
 font = "sans-serif"
 baseRadius = "medium"
 

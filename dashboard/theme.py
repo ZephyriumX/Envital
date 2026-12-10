@@ -13,13 +13,16 @@ import plotly.io as pio
 import streamlit as st
 
 # ---------------------------------------------------------------- palette (dark mode)
-BG, SURFACE, SURFACE_2, BORDER = "#0b1220", "#121b2d", "#18243b", "#243250"
-TEXT, MUTED, FAINT = "#e6edf6", "#9fb0c8", "#6c7d96"
+# Colours picked from popular Coolors palettes and checked with the dataviz validator on the dark surface:
+#   surfaces  0d1b2a-1b263b-415a77-778da9-e0e1dd   accents  264653-2a9d8f-e9c46a-f4a261-e76f51,
+#   8ecae6-219ebc-023047-ffb703-fb8500, ef476f-ffd166-06d6a0-118ab2-073b4c, e63946-f1faee-a8dadc-457b9d-1d3557
+BG, SURFACE, SURFACE_2, BORDER = "#0d1b2a", "#1b263b", "#22314a", "#34496a"
+TEXT, MUTED, FAINT = "#e0e1dd", "#a3b1c6", "#778da9"
 # categorical series, fixed order (validated dark-mode steps)
 BLUE, ORANGE, AQUA, YELLOW, MAGENTA, GREEN, VIOLET, RED = (
-    "#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263")
+    "#219ebc", "#e76f51", "#2a9d8f", "#bc6c25", "#ef476f", "#06d6a0", "#9d4edd", "#e63946")
 # status colours: reserved for "how worried should I be", always shown with an icon and a word
-GOOD, WARN, SERIOUS, CRITICAL = "#0aac23", "#fbb315", "#f18a59", "#dc3c3d"
+GOOD, WARN, SERIOUS, CRITICAL = "#06d6a0", "#ffb703", "#fb8500", "#e63946"
 INFO_C = BLUE
 
 TIERS = {
@@ -33,12 +36,12 @@ TIER_RANK = {"NONE": 0, "INFO": 1, "WATCH": 2, "ELEVATED": 3, "HIGH": 4}
 
 # sequential ramps for the map: dim (low) -> bright (high) on the dark basemap, one hue each
 RAMPS = {
-    "red":    ["#2a3650", "#4a3552", "#7a3048", "#b8343d", "#e5484a", "#ff8f80"],   # calm slate -> hot red
-    "violet": ["#231d47", "#3b2f7a", "#5641b8", "#7d68e6", "#a898f2", "#d2c9fb"],
-    "orange": ["#3a2210", "#6b3a14", "#a5551a", "#e76624", "#f3955b", "#ffc497"],
-    "magenta": ["#3a1426", "#6b1f43", "#a52a63", "#e24d8b", "#ef86b0", "#f9bfd6"],
-    "blue":   ["#0e2547", "#123d7a", "#1a5bb3", "#338ced", "#78b4f5", "#bcdcfd"],
-    "aqua":   ["#0b3029", "#0d5046", "#0b7a67", "#00a888", "#4dcdb0", "#a3ead8"],
+    "red":    ["#1b263b", "#3a2f4a", "#6b2f45", "#a8323f", "#e63946", "#f28482"],   # calm slate -> hot red
+    "violet": ["#240046", "#3c096c", "#5a189a", "#7b2cbf", "#9d4edd", "#c77dff"],
+    "orange": ["#3a2410", "#7a4108", "#bc5f04", "#fb8500", "#ffb703", "#ffd166"],
+    "magenta": ["#3b1020", "#7a1f3d", "#b8325c", "#ef476f", "#f78ca5", "#fbc4d1"],
+    "blue":   ["#023047", "#05496b", "#126782", "#219ebc", "#8ecae6", "#cfeaf5"],
+    "aqua":   ["#1d3557", "#264653", "#287271", "#2a9d8f", "#06d6a0", "#a8f0dc"],
 }
 
 
@@ -70,13 +73,13 @@ CSS = f"""
 @keyframes shimmer {{ 0% {{background-position:0% 50%}} 100% {{background-position:200% 50%}} }}
 @keyframes grow {{ from {{width:0}} }}
 .block-container {{ padding-top: 1.6rem; max-width: 1400px; }}
-.ev-hero {{ background: linear-gradient(120deg, #11264a 0%, #1a1440 45%, #0f2f3a 100%); background-size:200% 200%;
+.ev-hero {{ background: linear-gradient(120deg, #1b263b 0%, #023047 45%, #264653 100%); background-size:200% 200%;
   animation: shimmer 18s linear infinite alternate; border:1px solid {BORDER}; border-radius:18px; padding:22px 26px; margin-bottom:14px; }}
 .ev-hero h1 {{ font-size:2.0rem; margin:0; letter-spacing:-0.02em; }}
 .ev-hero p {{ color:{MUTED}; margin:6px 0 0 0; font-size:1.0rem; }}
 .ev-card {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:14px; padding:16px 18px; margin-bottom:12px;
   animation: fadeUp .45s ease both; transition: transform .15s ease, border-color .15s ease; }}
-.ev-card:hover {{ transform: translateY(-2px); border-color:#35507e; }}
+.ev-card:hover {{ transform: translateY(-2px); border-color:{MUTED}; }}
 .ev-card h4 {{ margin:0 0 6px 0; font-size:1.02rem; }}
 .ev-card p, .ev-card li {{ color:{TEXT}; font-size:0.94rem; line-height:1.5; }}
 .ev-muted {{ color:{MUTED}; font-size:0.88rem; }}
@@ -105,7 +108,7 @@ CSS = f"""
   margin:2px 0 18px 0; line-height:1.55; }}
 .ev-section {{ font-size:1.25rem; font-weight:700; margin:18px 0 6px 0; letter-spacing:-0.01em; }}
 .ev-step {{ display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:50%; font-weight:700;
-  font-size:.85rem; color:#0b1220; margin-right:8px; }}
+  font-size:.85rem; color:{BG}; margin-right:8px; }}
 div[data-testid="stTabs"] button[role="tab"] p {{ font-size:0.98rem; font-weight:600; }}
 div[data-testid="stExpander"] {{ border-radius:12px; }}
 </style>

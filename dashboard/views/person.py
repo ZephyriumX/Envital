@@ -116,11 +116,11 @@ def _where_map(d: pd.DataFrame, details: List[Dict]) -> pdk.Deck | None:
                                 get_radius=90, radius_min_pixels=10, stroked=True, get_line_color=[255, 255, 255, 255],
                                 line_width_min_pixels=2, pickable=True))
         layers.append(pdk.Layer("TextLayer", marks, id="labels", get_position=["lon", "lat"], get_text="n", get_size=13,
-                                get_color=[11, 18, 32, 255], font_weight=800, get_alignment_baseline="'center'"))
+                                get_color=[13, 27, 42, 255], font_weight=800, get_alignment_baseline="'center'"))
         # callout next to each marker: when it happened and what changed
         layers.append(pdk.Layer("TextLayer", marks, id="callouts", get_position=["lon", "lat"], get_text="label", get_size=12,
                                 get_color=[230, 237, 246, 255], get_text_anchor="'start'", get_alignment_baseline="'center'",
-                                get_pixel_offset=[30, 0], background=True, get_background_color=[18, 27, 45, 230],
+                                get_pixel_offset=[30, 0], background=True, get_background_color=[27, 38, 59, 230],
                                 get_border_color="ring", get_border_width=1, background_padding=[8, 5, 8, 5],
                                 line_height=1.3, character_set="'auto'", font_family="'Helvetica Neue, Arial, sans-serif'"))
     src = pts if len(pts) else pd.DataFrame(marks)

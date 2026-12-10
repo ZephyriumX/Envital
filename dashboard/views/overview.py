@@ -84,9 +84,9 @@ def _colour(rows: List[Dict], measure: str) -> None:
 
 
 TOOLTIP = {"html": "<div style='font-family:Inter,sans-serif'><b style='font-size:14px'>{place}</b><br/>"
-                   "<span style='color:#9fb0c8'>Selected measure:</span> <b>{value_txt}</b><br/>"
+                   "<span style='color:#a3b1c6'>Selected measure:</span> <b>{value_txt}</b><br/>"
                    "Unusual readings: {unusual_txt} · PM2.5 {pm_txt} µg/m³<br/>Temp {temp_txt} °C · Avg HR {hr_txt} bpm<br/>"
-                   "<span style='color:#9fb0c8'>{kind} · {count} readings · {users} people · click to analyse</span></div>",
+                   "<span style='color:#a3b1c6'>{kind} · {count} readings · {users} people · click to analyse</span></div>",
            "style": {"backgroundColor": T.SURFACE_2, "color": T.TEXT, "border": f"1px solid {T.BORDER}", "borderRadius": "10px"}}
 
 
@@ -166,7 +166,7 @@ def city_deck(rows: List[Dict], selected: Optional[str], measure: str, alerts: O
             col=lambda a: a["tier"].map(lambda t: T.hex_rgb(T.TIERS[t]["color"]) + [230]))
         layers.append(pdk.Layer("ScatterplotLayer", pts[["lat", "lon", "col"]].to_dict("records"), id="alerts",
                                 get_position=["lon", "lat"], get_fill_color="col", get_radius=70, radius_min_pixels=4,
-                                stroked=True, get_line_color=[11, 18, 32, 255], line_width_min_pixels=1.5, pickable=False))
+                                stroked=True, get_line_color=[13, 27, 42, 255], line_width_min_pixels=1.5, pickable=False))
     if sel:
         layers.append(pdk.Layer("PolygonLayer", sel, id="selected", get_polygon="polygon", filled=False, stroked=True,
                                 get_line_color=[255, 255, 255, 255], line_width_min_pixels=3, pickable=False))
@@ -175,7 +175,7 @@ def city_deck(rows: List[Dict], selected: Optional[str], measure: str, alerts: O
                                 get_fill_color=T.hex_rgb(T.AQUA) + [255], get_radius=90, radius_min_pixels=9, stroked=True,
                                 get_line_color=[255, 255, 255, 255], line_width_min_pixels=2))
     text = dict(get_position=["lon", "lat"], get_text="label", get_size=12, get_color=[230, 237, 246, 255],
-                get_alignment_baseline="'center'", background=True, get_background_color=[18, 27, 45, 225],
+                get_alignment_baseline="'center'", background=True, get_background_color=[27, 38, 59, 225],
                 get_border_color="border", get_border_width=1, background_padding=[7, 4, 7, 4], line_height=1.3,
                 character_set="'auto'", font_family="'Helvetica Neue, Arial, sans-serif'")
     if labels:
