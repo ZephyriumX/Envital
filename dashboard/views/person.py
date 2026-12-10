@@ -122,7 +122,7 @@ def _where_map(d: pd.DataFrame, details: List[Dict]) -> pdk.Deck | None:
                                 get_color=[230, 237, 246, 255], get_text_anchor="'start'", get_alignment_baseline="'center'",
                                 get_pixel_offset=[30, 0], background=True, get_background_color=[18, 27, 45, 230],
                                 get_border_color="ring", get_border_width=1, background_padding=[8, 5, 8, 5],
-                                font_family="'Inter, sans-serif'", line_height=1.3))
+                                line_height=1.3, character_set="'auto'", font_family="'Helvetica Neue, Arial, sans-serif'"))
     src = pts if len(pts) else pd.DataFrame(marks)
     span = max(float(src["lat"].max() - src["lat"].min()), float(src["lon"].max() - src["lon"].min()), 0.004)
     zoom = max(9.5, min(15.0, math.log2(360 / span) - 2.0))

@@ -6,6 +6,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 import plotly.graph_objects as go
+import h3
 import pydeck as pdk
 import streamlit as st
 
@@ -77,6 +78,7 @@ def _colour(rows: List[Dict], measure: str) -> None:
         r["pm_txt"] = "–" if r.get("avg_pm25") is None else f"{r['avg_pm25']:.0f}"
         r["temp_txt"] = "–" if r.get("avg_temp") is None else f"{r['avg_temp']:.1f}"
         r["hr_txt"] = "–" if r.get("avg_hr") is None else f"{r['avg_hr']:.0f}"
+    m["_lo"], m["_span"] = lo, span
     m["lo_txt"] = m["fmt"](10 ** lo if m.get("log") else lo)
     m["hi_txt"] = m["fmt"](10 ** hi if m.get("log") else hi)
 
@@ -84,36 +86,123 @@ def _colour(rows: List[Dict], measure: str) -> None:
 TOOLTIP = {"html": "<div style='font-family:Inter,sans-serif'><b style='font-size:14px'>{place}</b><br/>"
                    "<span style='color:#9fb0c8'>Selected measure:</span> <b>{value_txt}</b><br/>"
                    "Unusual readings: {unusual_txt} · PM2.5 {pm_txt} µg/m³<br/>Temp {temp_txt} °C · Avg HR {hr_txt} bpm<br/>"
-                   "<span style='color:#9fb0c8'>{count} readings · {users} people · click to analyse</span></div>",
+                   "<span style='color:#9fb0c8'>{kind} · {count} readings · {users} people · click to analyse</span></div>",
            "style": {"backgroundColor": T.SURFACE_2, "color": T.TEXT, "border": f"1px solid {T.BORDER}", "borderRadius": "10px"}}
 
 
-def city_deck(rows: List[Dict], selected: Optional[str], three_d: bool, alerts: Optional[pd.DataFrame]) -> pdk.Deck:
-    sel = [r for r in rows if r["h3_index"] == selected]
-    max_n = max((r["count"] for r in rows), default=1)
+RING_WEIGHT = (1.0, 0.45, 0.15)     # how much a tile's readings count for itself, its neighbours, and the next ring
+
+
+def smooth_surface(rows: List[Dict], measure: str) -> List[Dict]:
+    """Spread each area's value over the hexagons around it (distance-weighted), so the map shows a continuous
+    surface of estimated conditions instead of isolated boxes. Opacity follows how much data is behind each estimate."""
+    m = MEASURES[measure]
+    acc: Dict[str, List[float]] = {}
+    src: Dict[str, Dict] = {}
     for r in rows:
-        r["elev"] = 20 + 450 * math.sqrt(r["count"] / max_n)
-    layers = [pdk.Layer("PolygonLayer", rows, id="tiles", get_polygon="polygon", get_fill_color="color",
-                        get_line_color=[255, 255, 255, 45], line_width_min_pixels=1, pickable=True, auto_highlight=True,
-                        highlight_color=[255, 255, 255, 90], extruded=three_d, get_elevation="elev", elevation_scale=1,
-                        material=True)]
+        v = r.get(m["prop"])
+        if v is None:
+            continue
+        for d, ring in enumerate(h3.grid_ring(r["h3_index"], k) for k in range(len(RING_WEIGHT))):
+            for h in ring:
+                w = RING_WEIGHT[d] * math.sqrt(r["count"])
+                a = acc.setdefault(h, [0.0, 0.0, 0.0])
+                a[0] += w * v
+                a[1] += w
+                if w > a[2]:
+                    a[2] = w
+                    src[h] = r
+    if not acc:
+        return []
+    wmax = max(a[1] for a in acc.values())
+    out = []
+    for h, (sv, sw, _) in acc.items():
+        v = sv / sw
+        x = math.log10(max(1, v)) if m.get("log") else v
+        conf = min(1.0, math.sqrt(sw / wmax) * 1.6)
+        col = T.ramp_color(m["ramp"], (x - m["_lo"]) / m["_span"], int(35 + 140 * conf))
+        near = src[h]
+        ring = [[lng, lat] for lat, lng in h3.cell_to_boundary(h)]
+        out.append({"h3_index": near["h3_index"], "cell": h, "polygon": ring, "color": col,
+                    "place": ins.place_name(*h3.cell_to_latlng(h)), "value_txt": m["fmt"](v),
+                    "unusual_txt": near.get("unusual_txt", "–"), "pm_txt": near.get("pm_txt", "–"),
+                    "temp_txt": near.get("temp_txt", "–"), "hr_txt": near.get("hr_txt", "–"),
+                    "count": near["count"], "users": near["users"],
+                    "kind": "measured here" if h in {r["h3_index"] for r in rows} else "estimated from nearby readings"})
+    return out
+
+
+def home_tile(src, user: str) -> Optional[str]:
+    """Where a person usually sleeps (their most common tile at night), used for the 'you live here' marker."""
+    key = f"_home_{user}"
+    if key not in st.session_state:
+        tile = None
+        try:
+            sp = src.span(user)
+            if sp is not None:
+                d = src.timeline(user, sp[0], sp[1])
+                d = d.dropna(subset=["lat", "lon"]) if {"lat", "lon"} <= set(d.columns) else d.iloc[0:0]
+                night = d[d["state"] == "sleep"] if "state" in d and (d["state"] == "sleep").any() else d
+                if len(night):
+                    tiles = [h3.latlng_to_cell(float(a), float(b), 8) for a, b in zip(night["lat"], night["lon"])]
+                    tile = pd.Series(tiles).mode().iloc[0]
+        except Exception:
+            tile = None
+        st.session_state[key] = tile
+    return st.session_state[key]
+
+
+def city_deck(rows: List[Dict], selected: Optional[str], measure: str, alerts: Optional[pd.DataFrame],
+              labels: List[Dict], home: Optional[Dict]) -> pdk.Deck:
+    surface = smooth_surface(rows, measure)
+    sel = [r for r in rows if r["h3_index"] == selected]
+    layers = [pdk.Layer("PolygonLayer", surface, id="tiles", get_polygon="polygon", get_fill_color="color",
+                        stroked=False, pickable=True, auto_highlight=True, highlight_color=[255, 255, 255, 70]),
+              # thin outline on the areas where readings were actually taken
+              pdk.Layer("PolygonLayer", rows, id="measured", get_polygon="polygon", filled=False, stroked=True,
+                        get_line_color=[255, 255, 255, 110], line_width_min_pixels=1, pickable=False)]
     if alerts is not None and len(alerts):
         pts = alerts.dropna(subset=["lat", "lon"]).assign(
-            col=lambda a: a["tier"].map(lambda t: T.hex_rgb(T.TIERS[t]["color"]) + [230]),
-            r=lambda a: a["tier"].map({"INFO": 60, "WATCH": 80, "ELEVATED": 100, "HIGH": 120}))
-        layers.append(pdk.Layer("ScatterplotLayer", pts[["lat", "lon", "col", "r"]].to_dict("records"), id="alerts",
-                                get_position=["lon", "lat"], get_fill_color="col", get_radius="r", stroked=True,
-                                get_line_color=[11, 18, 32, 255], line_width_min_pixels=2, pickable=False))
+            col=lambda a: a["tier"].map(lambda t: T.hex_rgb(T.TIERS[t]["color"]) + [230]))
+        layers.append(pdk.Layer("ScatterplotLayer", pts[["lat", "lon", "col"]].to_dict("records"), id="alerts",
+                                get_position=["lon", "lat"], get_fill_color="col", get_radius=70, radius_min_pixels=4,
+                                stroked=True, get_line_color=[11, 18, 32, 255], line_width_min_pixels=1.5, pickable=False))
     if sel:
         layers.append(pdk.Layer("PolygonLayer", sel, id="selected", get_polygon="polygon", filled=False, stroked=True,
                                 get_line_color=[255, 255, 255, 255], line_width_min_pixels=3, pickable=False))
-        view = pdk.ViewState(latitude=sel[0]["lat"], longitude=sel[0]["lon"], zoom=13.2, pitch=45 if three_d else 0)
+    if home:
+        layers.append(pdk.Layer("ScatterplotLayer", [home], id="home", get_position=["lon", "lat"],
+                                get_fill_color=T.hex_rgb(T.AQUA) + [255], get_radius=90, radius_min_pixels=9, stroked=True,
+                                get_line_color=[255, 255, 255, 255], line_width_min_pixels=2))
+    text = dict(get_position=["lon", "lat"], get_text="label", get_size=12, get_color=[230, 237, 246, 255],
+                get_alignment_baseline="'center'", background=True, get_background_color=[18, 27, 45, 225],
+                get_border_color="border", get_border_width=1, background_padding=[7, 4, 7, 4], line_height=1.3,
+                character_set="'auto'", font_family="'Helvetica Neue, Arial, sans-serif'")
+    if labels:
+        layers.append(pdk.Layer("TextLayer", labels, id="labels", get_text_anchor="'start'", get_pixel_offset=[14, 0], **text))
+    if home:   # to the left of its pin, so it never sits on top of a hotspot label
+        layers.append(pdk.Layer("TextLayer", [home], id="home_label", get_text_anchor="'end'", get_pixel_offset=[-16, 0], **text))
+    if sel:
+        view = pdk.ViewState(latitude=sel[0]["lat"], longitude=sel[0]["lon"], zoom=13.4, pitch=0)
     else:
         lats = [r["lat"] for r in rows]
         lons = [r["lon"] for r in rows]
-        view = pdk.ViewState(latitude=(min(lats) + max(lats)) / 2, longitude=(min(lons) + max(lons)) / 2,
-                             zoom=11.4, pitch=45 if three_d else 0, bearing=-12 if three_d else 0)
+        view = pdk.ViewState(latitude=(min(lats) + max(lats)) / 2, longitude=(min(lons) + max(lons)) / 2, zoom=11.0)
     return pdk.Deck(layers=layers, initial_view_state=view, tooltip=TOOLTIP, map_style="dark", map_provider="carto")
+
+
+def map_labels(rows: List[Dict], measure: str, alerts: Optional[pd.DataFrame], n: int = 5) -> List[Dict]:
+    """Callouts for the top areas: place name, the measure, and how many alerts were recorded there."""
+    m = MEASURES[measure]
+    counts = alerts["tile_id"].value_counts().to_dict() if alerts is not None and len(alerts) and "tile_id" in alerts else {}
+    top = sorted([r for r in rows if r.get(m["prop"]) is not None], key=lambda r: -r[m["prop"]])[:n]
+    out = []
+    for r in top:
+        name = r["place"].replace("near ", "").replace("around ", "")
+        k = counts.get(r["h3_index"], 0)
+        out.append({"lat": r["lat"], "lon": r["lon"], "border": r["color"][:3] + [255],
+                    "label": f"{name}\n{r['value_txt']} · {k} alert{'s' if k != 1 else ''} recorded"})
+    return out
 
 
 def _hotspots_chart(rows: List[Dict], measure: str) -> go.Figure:
@@ -229,10 +318,9 @@ def render(src) -> None:
         return
     measure = st.segmented_control("Colour areas by", list(MEASURES), default="Unusual readings", key="map_measure") or "Unusual readings"
     max_n = max(r["count"] for r in rows)
-    ctl = st.columns([3, 1, 2])
+    ctl = st.columns([3, 2, 2])
     min_n = ctl[0].slider("Hide areas with fewer readings than", 0, int(min(500, max_n)), int(min(30, max_n)), 10,
                           help="Areas with only a handful of readings give unreliable numbers, so they are hidden.", key="map_min")
-    three_d = ctl[1].toggle("3D", value=True, help="Height shows how much data each area has.", key="map_3d")
     shown = [r for r in rows if r["count"] >= min_n] or rows
     _colour(shown, measure)
     m = MEASURES[measure]
@@ -242,6 +330,11 @@ def render(src) -> None:
         alerts = src.alerts(None, "WATCH", include_info=False)
     except Exception:
         alerts = None
+    me = None
+    people = src.users()
+    if people:
+        me = ctl[1].selectbox("Mark home of", people, key="map_me", help="Shows where this person usually sleeps.") \
+            if len(people) > 1 else people[0]
     show_alerts = ctl[2].toggle("Show where alerts started", value=False, key="map_alerts",
                                 help="Dots coloured by severity, at the place each alert began.")
 
@@ -250,7 +343,16 @@ def render(src) -> None:
         selected = None
     if st.session_state.get("region_select") != selected and "region_select" not in st.session_state:
         st.session_state["region_select"] = selected
-    deck = city_deck(shown, selected, three_d, alerts if show_alerts else None)
+    home = None
+    ht = home_tile(src, me) if me else None
+    if ht:
+        lat, lon = h3.cell_to_latlng(ht)
+        hrow = next((r for r in rows if r["h3_index"] == ht), None)
+        extra = f"\n{hrow['value_txt']} here" if hrow and hrow.get("value_txt") else ""
+        home = {"lat": lat, "lon": lon, "border": T.hex_rgb(T.AQUA) + [255],
+                "label": f"⌂ {'You live' if src.live and not src.is_admin else me + ' lives'} here ({ins.place_name(lat, lon).replace('near ', '')}){extra}"}
+    deck = city_deck(shown, selected, measure, alerts if show_alerts else None,
+                     [] if selected else map_labels(shown, measure, alerts), home)
     event = st.pydeck_chart(deck, on_select="rerun", selection_mode="single-object", key="citymap", height=520)
     objs = ((event or {}).get("selection") or {}).get("objects") or {}
     picked = (objs.get("tiles") or [{}])[0].get("h3_index")
@@ -265,8 +367,9 @@ def render(src) -> None:
         T.gradient_legend(m["ramp"], m["lo_txt"], m["hi_txt"], measure)
         if show_alerts:
             T.html("<div class='ev-legend' style='margin-top:6px'>" + "".join(T.pill(t) for t in ("WATCH", "ELEVATED", "HIGH")) + "</div>")
-    T.how_to_read(m["explain"] + f" Showing {len(shown)} of {len(rows)} areas (hexagons about 0.7 km² each). "
-                  "Hover for details and click any hexagon to zoom in and analyse it.")
+    T.how_to_read(m["explain"] + f" Readings come from {len(shown)} areas (outlined); the colour fades out around them to show "
+                  "an estimate for the neighbourhood, and gets fainter where there is less data. Labels show the top areas and how many "
+                  "alerts were recorded there; the green pin is where the chosen person usually sleeps. Click anywhere coloured to analyse it.")
 
     ranked = sorted(shown, key=lambda r: -(r.get(m["prop"]) or 0))
     opts = [r["h3_index"] for r in ranked]

@@ -212,3 +212,4 @@ def gradient_legend(ramp: Sequence[str], lo: str, hi: str, title: str) -> None:
     grad = ", ".join(ramp)
     html(f"<div class='ev-legend'><b style='color:{TEXT}'>{e(title)}</b><span>{e(lo)}</span>"
          f"<div class='grad' style='background:linear-gradient(90deg,{grad})'></div><span>{e(hi)}</span></div>")
+
