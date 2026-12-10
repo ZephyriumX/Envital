@@ -1,18 +1,31 @@
-# Render Blueprint - free tier. Deploy: Render dashboard -> New -> Blueprint -> pick this repo.
-# The API runs migrations on start. With no DATABASE_URL it uses SQLite (ephemeral on free tier - fine for a demo).
-# For persistent data use a free Postgres (e.g. Neon) and paste its URL into DATABASE_URL.
+# Render Blueprint (free tier). Render dashboard -> New -> Blueprint -> pick this repo.
+# Before the first deploy create a free Postgres on Neon (https://neon.tech) and paste its URL into DATABASE_URL.
+# Migrations run on every start (entrypoint.sh).
 services:
   - type: web
     name: envital-api
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: free
+    region: singapore
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      - key: ENABLE_DEMO_SEED
-        value: "true"
-      - key: CORS_ORIGINS
-        value: "*"
+      - key: ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true          # Render generates a strong random value once
       - key: DATABASE_URL
-        sync: false   # optional: Postgres URL (Neon / Supabase / Render Postgres)
+        sync: false                  # Neon connection string (postgresql://...?sslmode=require)
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false                  # e.g. https://envital.streamlit.app
+      - key: ENABLE_DEMO_SEED        # lets the admin load the synthetic demo cohort; real users are never touched
+        value: "true"
+      - key: WEB_CONCURRENCY         # 512 MB free instance: one worker (~180 MB each with pandas/scikit-learn)
+        value: "1"
+      - key: DB_POOL_SIZE
+        value: "3"
