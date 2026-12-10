@@ -1,0 +1,87 @@
+{
+  "users": 6,
+  "days": 14,
+  "seed": 7,
+  "version": "1.0.0",
+  "data": "synthetic (labelled simulator)",
+  "generated_at": "2026-12-01T16:12:06.864732+00:00",
+  "config": {
+    "tz": "Asia/Kolkata",
+    "window_minutes": 5,
+    "min_window_coverage": 0.6,
+    "hampel_window": 7,
+    "hampel_k": 3.5,
+    "hampel_floor": {
+      "hr": 3.0,
+      "lnhrv": 0.25,
+      "spo2": 1.5
+    },
+    "steps_light": 40.0,
+    "steps_vigorous": 400.0,
+    "recovery_windows": 3,
+    "baseline_days": 5,
+    "baseline_window_days": 7,
+    "adaptive_baseline": true,
+    "min_bucket_windows": 30,
+    "mad_shrink_k": 30.0,
+    "time_band_hours": 4,
+    "sigma_floor": {
+      "hr": 2.0,
+      "lnhrv": 0.1,
+      "spo2": 0.6
+    },
+    "use_context": true,
+    "heat_threshold_c": 30.0,
+    "pm25_threshold": 60.0,
+    "context_priors": {
+      "hr": {
+        "heat": 0.5,
+        "pm": 0.02
+      },
+      "lnhrv": {
+        "heat": 0.01,
+        "pm": 0.0012
+      },
+      "spo2": {
+        "heat": 0.0,
+        "pm": 0.0015
+      }
+    },
+    "context_ridge": 40.0,
+    "context_max_coef_mult": 4.0,
+    "detector": "ensemble",
+    "flag_threshold": 3.5,
+    "strong_threshold": 7.0,
+    "iforest_gate": 0.9,
+    "iforest_flag_pct": 0.995,
+    "iforest_low_s": 2.2,
+    "iforest_hi_pct": 0.995,
+    "iforest_trees": 100,
+    "iforest_max_train": 1500,
+    "metric_weights": {
+      "hr": 1.0,
+      "lnhrv": 1.0,
+      "spo2": 1.0
+    },
+    "use_persistence": true,
+    "persist_n": 4,
+    "persist_m": 6,
+    "close_after": 4,
+    "max_gap_minutes": 90,
+    "elevated_windows": 8,
+    "elevated_s": 4.0,
+    "elevated_s_fast": 5.5,
+    "elevated_fast_windows": 6,
+    "high_windows": 12,
+    "high_s": 5.0,
+    "high_s_fast": 7.0,
+    "high_fast_windows": 6,
+    "info_ctx_fraction": 0.6,
+    "spo2_guard": 92.0,
+    "spo2_guard_high": 88.0,
+    "guard_min_windows": 3,
+    "recovery_min_nights": 3,
+    "recovery_history_nights": 14
+  },
+  "baseline_days": 5
+}

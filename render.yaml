@@ -1,43 +1,31 @@
-# render.yaml - Render infra as code
+# Render Blueprint (free tier). Render dashboard -> New -> Blueprint -> pick this repo.
+# Before the first deploy create a free Postgres on Neon (https://neon.tech) and paste its URL into DATABASE_URL.
+# Migrations run on every start (entrypoint.sh).
 services:
   - type: web
-    name: envital-backend
-    env: docker
-    branch: main
-    repo: <YOUR GITHUB USER>/<YOUR REPO>
-    plan: free
-    region: oregon
+    name: envital-api
+    runtime: docker
     dockerfilePath: ./Dockerfile
-    envVars:
-      - key: DATABASE_URL
-        scope: PRIVATE
-      - key: SECRET_KEY
-        scope: PRIVATE
-      - key: MAPBOX_TOKEN
-        scope: PRIVATE
+    plan: free
+    region: singapore
     healthCheckPath: /health
     autoDeploy: true
-
-  - type: worker
-    name: envital-aggregator
-    env: docker
-    branch: main
-    repo: <YOUR GITHUB USER>/<YOUR REPO>
-    plan: free
-    region: oregon
-    dockerfilePath: ./Dockerfile
-    startCommand: "python -m backend.aggregator"
-    cpu: 1
-    memory: 512
     envVars:
-      - key: DATABASE_URL
-        scope: PRIVATE
+      - key: ENV
+        value: production
       - key: SECRET_KEY
-        scope: PRIVATE
-    autoDeploy: true
-
-databases:
-  - name: envital-db
-    engine: postgres
-    plan: starter
-    # Render will create DB and provide a connection string in the dashboard. Link to env var manually.
+        generateValue: true          # Render generates a strong random value once
+      - key: DATABASE_URL
+        sync: false                  # Neon connection string (postgresql://...?sslmode=require)
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false                  # e.g. https://envital.streamlit.app
+      - key: ENABLE_DEMO_SEED        # lets the admin load the synthetic demo cohort; real users are never touched
+        value: "true"
+      - key: WEB_CONCURRENCY         # 512 MB free instance: one worker (~180 MB each with pandas/scikit-learn)
+        value: "1"
+      - key: DB_POOL_SIZE
+        value: "3"
