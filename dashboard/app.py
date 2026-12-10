@@ -153,12 +153,19 @@ class ApiSource:
         return d
 
     def span(self, user):
-        w = self._get(f"/users/{user}/timeline", hours=720)["windows"]
+        try:
+            w = self._get(f"/users/{user}/timeline", hours=720)["windows"]
+        except self.r.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None          # signed-in user has no analysed data yet
+            raise
+        if not w:
+            return None
         t = pd.to_datetime([x["t"] for x in w], utc=True)
         return t.min(), t.max()
 
     def timeline(self, user, start, end):
-        hrs = int((end - start).total_seconds() // 3600) + 1
+        hrs = max(1, int((end - start).total_seconds() // 3600) + 1)
         d = pd.DataFrame(self._get(f"/users/{user}/timeline", hours=min(720, hrs))["windows"])
         d["t"] = pd.to_datetime(d["t"], utc=True)
         d = d[(d["t"] >= start) & (d["t"] <= end)]
@@ -220,7 +227,8 @@ def get_snapshot_source(path: str):
 def get_source():
     st.sidebar.markdown("### Data source")
     default_api = os.getenv("ENVITAL_API_URL", "")
-    mode = st.sidebar.radio("Source", ["Demo snapshot (synthetic)", "Live API"], index=1 if default_api else 0, label_visibility="collapsed")
+    # visitors land on the demo; the live API (with sign-in) is one click away and pre-filled from ENVITAL_API_URL
+    mode = st.sidebar.radio("Source", ["Demo snapshot (synthetic)", "Live API"], index=0, label_visibility="collapsed")
     if mode.startswith("Live"):
         url = st.sidebar.text_input("API base URL", default_api or "http://localhost:8000")
         token = st.session_state.get("api_token")
@@ -340,14 +348,32 @@ def page_overview(src):
     st.dataframe(show, hide_index=True, width="stretch")
 
 
+NO_DATA_HELP = ("No analysed data yet. Upload readings from a device with an API key (`POST /auth/api-keys`, then "
+                "`POST /ingest_batch`) and run `POST /analyze` — see the API docs. Admins can load the synthetic cohort "
+                "with `POST /demo/seed`. Or switch to **Demo snapshot** in the sidebar.")
+
+
 def page_user(src):
     users = src.users()
+    if not users:
+        st.info(NO_DATA_HELP)
+        return
     u = st.selectbox("Person", users)
-    lo, hi = src.span(u)
+    sp = src.span(u)
+    if sp is None:
+        st.info(NO_DATA_HELP)
+        return
+    lo, hi = sp
     first_scored = lo + pd.Timedelta(days=5)
     days = st.slider("Window (days)", 1, max(2, int((hi - lo).days)), min(3, max(2, int((hi - lo).days))))
     default_end = hi
-    start = st.slider("Start", min_value=lo.to_pydatetime(), max_value=hi.to_pydatetime(), value=max(first_scored, hi - pd.Timedelta(days=days)).to_pydatetime(), format="DD MMM HH:mm")
+    if first_scored >= hi:
+        st.caption("Less than 5 days of history: the first 5 days calibrate your personal baseline, so no alerts yet.")
+    default_start = min(max(first_scored, hi - pd.Timedelta(days=days)), hi - pd.Timedelta(minutes=5))
+    default_start = max(lo, default_start)
+    if hi <= lo:
+        hi = lo + pd.Timedelta(minutes=5)
+    start = st.slider("Start", min_value=lo.to_pydatetime(), max_value=hi.to_pydatetime(), value=default_start.to_pydatetime(), format="DD MMM HH:mm")
     start = pd.Timestamp(start)
     end = min(hi, start + pd.Timedelta(days=days))
     d = src.timeline(u, start, end)
@@ -362,15 +388,20 @@ def page_user(src):
     st.caption("Shaded bands: alerts coloured by tier (blue INFO · yellow WATCH · orange ELEVATED · red HIGH). The first 5 days are calibration only.")
     if al.empty:
         st.success("No alerts in this period.")
+        return
     for row in al.sort_values("start").itertuples():
         with st.expander(f"{row.tier} · {pd.Timestamp(row.start).tz_convert('Asia/Kolkata').strftime('%d %b %H:%M')} · {row.duration_min} min"):
             render_alert(src.alert_detail(row.alert_id))
 
 
 def page_recovery(src):
-    u = st.selectbox("Person", src.users(), key="rec_user")
+    users = src.users()
+    if not users:
+        st.info(NO_DATA_HELP)
+        return
+    u = st.selectbox("Person", users, key="rec_user")
     r = src.recovery(u)
-    ok = r[r["status"] == "ok"].copy()
+    ok = r[r["status"] == "ok"].copy() if "status" in r else r
     if ok.empty:
         st.info("Not enough nights yet (needs 3 nights of history).")
         return
@@ -456,6 +487,24 @@ def page_about():
 
 
 # ======================================================================= main
+def _safe(page, src):
+    """One failing API call shouldn't take down the whole dashboard: show a readable message in that tab instead."""
+    import requests
+    try:
+        page(src)
+    except requests.HTTPError as e:
+        code = e.response.status_code if e.response is not None else None
+        if code == 401:
+            st.session_state.pop("api_token", None)
+            st.warning("Your session expired. Sign in again in the sidebar.")
+        elif code == 429:
+            st.warning("Too many requests. Wait a minute and refresh.")
+        else:
+            st.error(f"The API returned an error ({code}). Try again shortly.")
+    except requests.RequestException:
+        st.error("Can't reach the API right now (the free server may be waking up, ~50 s). Refresh in a minute.")
+
+
 def main():
     st.title("🫀 Envital+")
     st.caption("Context-aware wearable anomaly detection · research prototype")
@@ -463,15 +512,15 @@ def main():
     st.sidebar.info(DISCLAIMER)
     tabs = st.tabs(["Overview", "Person", "Recovery", "Environment", "EvacuSense interface", "Evaluation", "About"])
     with tabs[0]:
-        page_overview(src)
+        _safe(page_overview, src)
     with tabs[1]:
-        page_user(src)
+        _safe(page_user, src)
     with tabs[2]:
-        page_recovery(src)
+        _safe(page_recovery, src)
     with tabs[3]:
-        page_env(src)
+        _safe(page_env, src)
     with tabs[4]:
-        page_interop(src)
+        _safe(page_interop, src)
     with tabs[5]:
         page_eval()
     with tabs[6]:
