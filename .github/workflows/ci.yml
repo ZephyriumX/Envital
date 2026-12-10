@@ -53,10 +53,12 @@ jobs:
           docker run -d --name api -p 8000:8000 -e SECRET_KEY=ci-secret-key-0123456789-0123456789 envital-api:ci
           for i in $(seq 1 30); do curl -fsS localhost:8000/health && break; sleep 2; done
           curl -fsS localhost:8000/health
-      - name: Image vulnerability scan (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+      # Grype rather than trivy-action: trivy-action's release tags were compromised in 2026 (GHSA-69fq-xp46-6x23)
+      - name: Image vulnerability scan (Grype)
+        uses: anchore/scan-action@v6
         with:
-          image-ref: envital-api:ci
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "1"
+          image: envital-api:ci
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
