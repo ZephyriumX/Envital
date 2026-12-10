@@ -26,6 +26,7 @@ def tiles_geojson(windows: pd.DataFrame) -> Dict:
     g = w.assign(_rank=rank).groupby("tile_id").agg(
         count=("hr_mean", "size"), users=("user_id", "nunique"), avg_hr=("hr_mean", "mean"), avg_spo2=("spo2_mean", "mean"),
         avg_deviation_score=("S", "mean"), max_rank=("_rank", "max"), avg_pm25=("pm25_mean", "mean"), avg_temp=("ambient_temp_mean", "mean"),
+        flagged_share=("_rank", lambda r: float((r >= 2).mean())), avg_hrv=("hrv_mean", "mean"),
     ).reset_index()
     feats = []
     for r in g.itertuples(index=False):
@@ -36,5 +37,8 @@ def tiles_geojson(windows: pd.DataFrame) -> Dict:
             "avg_deviation_score": None if np.isnan(r.avg_deviation_score) else round(float(r.avg_deviation_score), 2),
             "max_tier": inv[int(r.max_rank)], "max_tier_rank": int(r.max_rank),
             "avg_pm25": None if np.isnan(r.avg_pm25) else round(float(r.avg_pm25), 1),
-            "avg_temp": None if np.isnan(r.avg_temp) else round(float(r.avg_temp), 1)}})
+            "avg_temp": None if np.isnan(r.avg_temp) else round(float(r.avg_temp), 1),
+            "flagged_share": round(float(r.flagged_share), 4),
+            "avg_hrv": None if np.isnan(r.avg_hrv) else round(float(r.avg_hrv), 1),
+            "lat": round(h3.cell_to_latlng(r.tile_id)[0], 5), "lon": round(h3.cell_to_latlng(r.tile_id)[1], 5)}})
     return {"type": "FeatureCollection", "features": feats}

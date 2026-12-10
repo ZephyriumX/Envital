@@ -9,7 +9,7 @@
 
 - Every data endpoint needs a signed-in user. Each person sees only their own data, and `me` works anywhere a user id is
   expected. Admins (created from `ADMIN_EMAIL` / `ADMIN_PASSWORD`) can see everyone.
-- Community map views (`/city_heatmap`, `/clusters`) hide areas with fewer than `MIN_TILE_USERS` distinct people.
+- Community map views (`/city_heatmap`, `/regions/{tile_id}`, `/clusters`) hide areas with fewer than `MIN_TILE_USERS` distinct people.
   For non-admins they also use fixed time buckets and rounded values.
 - Rate limits are per client IP: 300/min overall, 10/min for login and password endpoints, 5/min for sign-up,
   120/min for ingest and 6/min for analysis. Going over returns `429`.
@@ -27,7 +27,8 @@
 | `GET /alerts?min_tier=&kind=&limit=` · `GET /alerts/{id}` | user (own) · admin (all, or `user_id=`) | alerts with explanation, confidence, metrics, environment |
 | `GET /users/me/status` · `/users/me/timeline?hours=` · `/users/me/recovery` | user (`me`) · admin (any id) | personal views |
 | `GET /users` | admin | everyone with data |
-| `GET /city_heatmap?hours=` | user (k-anonymised) · admin | H3 res-8 GeoJSON: mean vitals, mean deviation score, max alert tier |
+| `GET /city_heatmap?hours=` | user (k-anonymised) · admin | H3 res-8 GeoJSON: mean vitals, mean deviation score, max alert tier, share of unusual readings, tile centre |
+| `GET /regions/{tile_id}?hours=` | user (k-anonymised) · admin | One tile vs the whole city: unusual-reading share, vitals, PM2.5, temperature, hour-of-day profile, activity mix, neighbours (404 when too few people) |
 | `GET /points?min_tier=&bbox=` | user (own) · admin (all) | alert windows as points |
 | `GET /clusters?eps_meters=&min_tier=` | user (k-anonymised) · admin | DBSCAN (haversine) clusters |
 | `GET /analysis/environment` | user | population exposure–deviation association (with CIs and caveat) |
