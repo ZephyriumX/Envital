@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.db
+*.sqlite3
+pgdata/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+*.log
+# generated locally; the demo snapshot in data/demo IS committed on purpose
+data/samples/*.csv
+data/samples/*.jsonl
+docs/results/eval_run.log

@@ -1,0 +1,7 @@
+environment,metric,mean_rho,seeds_reliable,seeds,planted_adverse_effect
+PM2.5 (µg/m³),HRV,0.32733333333333337,2,3,+
+PM2.5 (µg/m³),Heart rate,0.2406666666666667,2,3,+
+PM2.5 (µg/m³),SpO₂,0.10099999999999999,2,3,~0 (tiny +)
+Temperature (°C),HRV,0.18466666666666667,2,3,+
+Temperature (°C),Heart rate,0.2946666666666667,2,3,+
+Temperature (°C),SpO₂,-0.019,0,3,0
