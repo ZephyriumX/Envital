@@ -6,24 +6,30 @@ Geo         GET /points, GET /city_heatmap, GET /clusters
 Research    GET /analysis/environment, GET /config
 Interop     GET /evacusense/health_risk   (interface contract only; not integrated)
 Demo        POST /demo/seed               (generate labelled synthetic data into the DB)
+
+Access: every data endpoint needs a signed-in user (Bearer JWT). Ingest also accepts a device key
+(X-API-Key). Users see only their own data; ``/users/me/...`` is the caller. Admins see everything.
+Aggregated geo views hide tiles/clusters with fewer than MIN_TILE_USERS distinct users for non-admins.
 """
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import h3
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.analysis import as_utc, run_analysis
 from backend.database import get_session
-from backend.models import AlertRecord, AnalysisResult, RawEvent, RecoveryRecord, UserWindow
+from backend.models import Account, AlertRecord, AnalysisResult, RawEvent, RecoveryRecord, UserWindow
+from backend.ratelimit import ANALYZE_LIMIT, INGEST_LIMIT, limiter
+from backend.security import admin_account, current_account, ingest_account, resolve_user_id
+from backend.settings import settings
 from envital_core import Config, DISCLAIMER
 from envital_core.alerts import TIER_ORDER
 from envital_core.evacusense import build_health_risk_payload
@@ -36,9 +42,9 @@ H3_RES = 8
 # ------------------------------------------------------------------ schemas
 class IngestEvent(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
-    id: Optional[str] = None
-    timestamp: str
-    user_id: str
+    id: Optional[str] = Field(None, max_length=128)
+    timestamp: str = Field(..., max_length=64)
+    user_id: Optional[str] = Field(None, max_length=64, description="Defaults to the caller. Only admins may set another user.")
     hr: Optional[float] = None
     hrv: Optional[float] = None
     spo2: Optional[float] = None
@@ -66,13 +72,15 @@ def _parse_ts(s: str) -> datetime:
     return as_utc(d)
 
 
-def _row(e: IngestEvent) -> Dict[str, Any]:
+def _row(e: IngestEvent, acc: Account) -> Dict[str, Any]:
     if not (-90 <= e.lat <= 90 and -180 <= e.lon <= 180):
         raise HTTPException(status_code=422, detail="lat/lon out of range")
+    uid = resolve_user_id(e.user_id, acc)
     ts = _parse_ts(e.timestamp)
     return {
-        "id": e.id or f"{e.user_id}|{ts.strftime('%Y%m%dT%H%M%S')}",
-        "timestamp": ts, "user_id": e.user_id, "hr": e.hr, "hrv": e.hrv, "spo2": e.spo2, "steps": e.steps,
+        # ids are namespaced by user so one user's ids can never collide with (and suppress) another's
+        "id": f"{uid}|{e.id}" if e.id else f"{uid}|{ts.strftime('%Y%m%dT%H%M%S')}",
+        "timestamp": ts, "user_id": uid, "hr": e.hr, "hrv": e.hrv, "spo2": e.spo2, "steps": e.steps,
         "sleep": e.sleep, "lat": e.lat, "lon": e.lon, "tile_id": h3.latlng_to_cell(e.lat, e.lon, H3_RES),
         "ambient_temp": e.ambient_temp, "humidity": e.humidity, "pm25": e.pm25, "pm10": e.pm10,
         "noise": e.noise, "aqi": e.aqi,
@@ -81,8 +89,10 @@ def _row(e: IngestEvent) -> Dict[str, Any]:
 
 # ------------------------------------------------------------------ ingest
 @router.post("/ingest_event", status_code=status.HTTP_201_CREATED, tags=["ingest"])
-async def ingest_event(event: IngestEvent, session: AsyncSession = Depends(get_session)):
-    row = _row(event)
+@limiter.limit(INGEST_LIMIT)
+async def ingest_event(request: Request, event: IngestEvent, acc: Account = Depends(ingest_account),
+                       session: AsyncSession = Depends(get_session)):
+    row = _row(event, acc)
     exists = await session.scalar(select(RawEvent.id).where(RawEvent.id == row["id"]))
     if exists:
         return {"status": "duplicate_ignored", "id": row["id"]}
@@ -92,8 +102,10 @@ async def ingest_event(event: IngestEvent, session: AsyncSession = Depends(get_s
 
 
 @router.post("/ingest_batch", status_code=status.HTTP_201_CREATED, tags=["ingest"])
-async def ingest_batch(batch: IngestBatch, session: AsyncSession = Depends(get_session)):
-    rows = [_row(e) for e in batch.events]
+@limiter.limit(INGEST_LIMIT)
+async def ingest_batch(request: Request, batch: IngestBatch, acc: Account = Depends(ingest_account),
+                       session: AsyncSession = Depends(get_session)):
+    rows = [_row(e, acc) for e in batch.events]
     ids = [r["id"] for r in rows]
     existing = set((await session.execute(select(RawEvent.id).where(RawEvent.id.in_(ids)))).scalars().all()) if ids else set()
     seen, fresh = set(existing), []
@@ -108,9 +120,16 @@ async def ingest_batch(batch: IngestBatch, session: AsyncSession = Depends(get_s
 
 # ------------------------------------------------------------------ analysis
 @router.post("/analyze", tags=["analysis"])
-async def analyze(user_id: Optional[str] = None, association: bool = True, session: AsyncSession = Depends(get_session)):
-    """(Re)compute windows, baselines, alerts and recovery from the stored raw events."""
-    return await run_analysis(session, user_id=user_id, with_association=association)
+@limiter.limit(ANALYZE_LIMIT)
+async def analyze(request: Request, user_id: Optional[str] = None, association: bool = True,
+                  acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    """(Re)compute windows, baselines, alerts and recovery from the stored raw events.
+
+    Users analyse their own data. Only an admin can analyse everyone (``user_id`` omitted) and refresh the
+    population-level environment association."""
+    if acc.is_admin and not user_id:
+        return await run_analysis(session, user_id=None, with_association=association)
+    return await run_analysis(session, user_id=resolve_user_id(user_id, acc), with_association=False)
 
 
 def _alert_dict(a: AlertRecord, full: bool = False) -> Dict[str, Any]:
@@ -131,10 +150,12 @@ def _alert_dict(a: AlertRecord, full: bool = False) -> Dict[str, Any]:
 @router.get("/alerts", tags=["alerts"])
 async def list_alerts(user_id: Optional[str] = None, min_tier: str = Query("INFO", pattern="^(INFO|WATCH|ELEVATED|HIGH)$"),
                       kind: Optional[str] = Query(None, pattern="^(physiological_deviation|context_associated_shift)$"),
-                      limit: int = Query(200, ge=1, le=2000), session: AsyncSession = Depends(get_session)):
+                      limit: int = Query(200, ge=1, le=2000), acc: Account = Depends(current_account),
+                      session: AsyncSession = Depends(get_session)):
+    """Your alerts. Admins see all alerts unless ``user_id`` is given."""
     stmt = select(AlertRecord)
-    if user_id:
-        stmt = stmt.where(AlertRecord.user_id == user_id)
+    if user_id or not acc.is_admin:
+        stmt = stmt.where(AlertRecord.user_id == resolve_user_id(user_id, acc))
     if kind:
         stmt = stmt.where(AlertRecord.kind == kind)
     tiers = [t for t, r in TIER_ORDER.items() if r >= TIER_ORDER[min_tier]]
@@ -144,9 +165,9 @@ async def list_alerts(user_id: Optional[str] = None, min_tier: str = Query("INFO
 
 
 @router.get("/alerts/{alert_id:path}", tags=["alerts"])
-async def get_alert(alert_id: str, session: AsyncSession = Depends(get_session)):
+async def get_alert(alert_id: str, acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
     a = await session.get(AlertRecord, alert_id)
-    if not a:
+    if not a or (a.user_id != acc.id and not acc.is_admin):   # 404, not 403: don't reveal other users' alert ids
         raise HTTPException(status_code=404, detail="alert not found")
     return _alert_dict(a, full=True)
 
@@ -157,7 +178,8 @@ async def _as_of(session: AsyncSession) -> Optional[datetime]:
 
 
 @router.get("/users", tags=["users"])
-async def list_users(session: AsyncSession = Depends(get_session)):
+async def list_users(acc: Account = Depends(admin_account), session: AsyncSession = Depends(get_session)):
+    """Admin only: every user with stored windows."""
     as_of = await _as_of(session)
     rows = (await session.execute(
         select(UserWindow.user_id, func.count(), func.max(UserWindow.window_end), func.max(UserWindow.tier_rank))
@@ -169,7 +191,9 @@ async def list_users(session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/users/{user_id}/status", tags=["users"])
-async def user_status(user_id: str, active_within_min: int = 60, session: AsyncSession = Depends(get_session)):
+async def user_status(user_id: str, active_within_min: int = Query(60, ge=1, le=1440),
+                      acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    user_id = resolve_user_id(user_id, acc)
     last = (await session.execute(select(UserWindow).where(UserWindow.user_id == user_id)
                                   .order_by(UserWindow.window_start.desc()).limit(1))).scalars().first()
     if not last:
@@ -192,7 +216,9 @@ async def user_status(user_id: str, active_within_min: int = 60, session: AsyncS
 
 
 @router.get("/users/{user_id}/timeline", tags=["users"])
-async def user_timeline(user_id: str, hours: int = Query(48, ge=1, le=720), session: AsyncSession = Depends(get_session)):
+async def user_timeline(user_id: str, hours: int = Query(48, ge=1, le=720), acc: Account = Depends(current_account),
+                        session: AsyncSession = Depends(get_session)):
+    user_id = resolve_user_id(user_id, acc)
     end = await session.scalar(select(func.max(UserWindow.window_end)).where(UserWindow.user_id == user_id))
     if not end:
         raise HTTPException(status_code=404, detail="no data for user")
@@ -207,7 +233,8 @@ async def user_timeline(user_id: str, hours: int = Query(48, ge=1, le=720), sess
 
 
 @router.get("/users/{user_id}/recovery", tags=["users"])
-async def user_recovery(user_id: str, session: AsyncSession = Depends(get_session)):
+async def user_recovery(user_id: str, acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    user_id = resolve_user_id(user_id, acc)
     rows = (await session.execute(select(RecoveryRecord).where(RecoveryRecord.user_id == user_id)
                                   .order_by(RecoveryRecord.night_of))).scalars().all()
     return {"user_id": user_id, "nights": [{"night_of": r.night_of, "status": r.status, "score": r.score,
@@ -218,8 +245,11 @@ async def user_recovery(user_id: str, session: AsyncSession = Depends(get_sessio
 @router.get("/points", tags=["geo"])
 async def points(bbox: Optional[str] = Query(None, description="min_lon,min_lat,max_lon,max_lat"),
                  min_tier: int = Query(0, ge=0, le=4), limit: int = Query(1000, ge=1, le=5000),
-                 session: AsyncSession = Depends(get_session)):
+                 acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    """Individual window locations: your own, or everyone's for an admin."""
     stmt = select(UserWindow).where(UserWindow.lat_mean.isnot(None), UserWindow.lon_mean.isnot(None), UserWindow.tier_rank >= min_tier)
+    if not acc.is_admin:
+        stmt = stmt.where(UserWindow.user_id == acc.id)
     if bbox:
         try:
             a, b, c, d = [float(x) for x in bbox.split(",")]
@@ -243,8 +273,10 @@ def tile_polygon(cell: str) -> Dict:
 
 @router.get("/city_heatmap", tags=["geo"])
 async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int = Query(1000, ge=1, le=10000),
-                       session: AsyncSession = Depends(get_session)):
-    """H3 tiles with mean vitals, mean deviation score and the highest alert tier seen in the period."""
+                       acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
+    """H3 tiles with mean vitals, mean deviation score and the highest alert tier seen in the period.
+
+    Non-admins only see tiles with at least MIN_TILE_USERS distinct users (k-anonymity)."""
     end = await _as_of(session)
     if end is None:
         return {"type": "FeatureCollection", "features": []}
@@ -252,7 +284,10 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
     stmt = (select(UserWindow.tile_id, func.count(), func.count(func.distinct(UserWindow.user_id)), func.avg(UserWindow.hr_mean),
                    func.avg(UserWindow.spo2_mean), func.avg(UserWindow.anomaly_score), func.max(UserWindow.tier_rank),
                    func.avg(UserWindow.pm25_mean), func.avg(UserWindow.ambient_temp_mean))
-            .where(UserWindow.tile_id.isnot(None), UserWindow.window_start >= start).group_by(UserWindow.tile_id).limit(limit))
+            .where(UserWindow.tile_id.isnot(None), UserWindow.window_start >= start).group_by(UserWindow.tile_id))
+    if not acc.is_admin:
+        stmt = stmt.having(func.count(func.distinct(UserWindow.user_id)) >= settings.min_tile_users)
+    stmt = stmt.limit(limit)
     inv = {v: k for k, v in TIER_ORDER.items()}
     feats = []
     for tile, n, users, hr, spo2, score, tier, pm, temp in (await session.execute(stmt)).all():
@@ -270,7 +305,7 @@ async def city_heatmap(hours: int = Query(24 * 14, ge=1, le=24 * 60), limit: int
 
 # ------------------------------------------------------------------ research / interop
 @router.get("/analysis/environment", tags=["research"])
-async def environment_analysis(session: AsyncSession = Depends(get_session)):
+async def environment_analysis(acc: Account = Depends(current_account), session: AsyncSession = Depends(get_session)):
     row = await session.get(AnalysisResult, "association")
     if not row:
         raise HTTPException(status_code=404, detail="run POST /analyze first")
@@ -283,8 +318,9 @@ async def get_config():
 
 
 @router.get("/evacusense/health_risk", tags=["interop"])
-async def evacusense_health_risk(active_within_min: int = Query(60, ge=1, le=1440), session: AsyncSession = Depends(get_session)):
-    """Payload EvacuSense could consume. INTERFACE CONTRACT ONLY - no integration exists."""
+async def evacusense_health_risk(active_within_min: int = Query(60, ge=1, le=1440), acc: Account = Depends(admin_account),
+                                 session: AsyncSession = Depends(get_session)):
+    """Admin only. Payload EvacuSense could consume. INTERFACE CONTRACT ONLY - no integration exists."""
     rows = (await session.execute(select(AlertRecord).where(AlertRecord.kind == "physiological_deviation"))).scalars().all()
     as_of = await _as_of(session)
     recs = []
@@ -300,9 +336,11 @@ async def evacusense_health_risk(active_within_min: int = Query(60, ge=1, le=144
 # ------------------------------------------------------------------ demo
 @router.post("/demo/seed", tags=["demo"])
 async def demo_seed(users: int = Query(4, ge=1, le=10), days: int = Query(14, ge=7, le=21), seed: int = 0,
-                    reset: bool = True, session: AsyncSession = Depends(get_session)):
-    """Generate labelled synthetic data directly in the DB and analyse it (free-tier friendly demo)."""
-    if os.getenv("ENABLE_DEMO_SEED", "true").lower() != "true":
+                    reset: bool = True, acc: Account = Depends(admin_account), session: AsyncSession = Depends(get_session)):
+    """Admin only. Generate labelled synthetic data (users ``user_1..N``) and analyse it.
+
+    ``reset`` deletes only the synthetic ``user_*`` rows, never real accounts' data."""
+    if not settings.demo_seed_enabled:
         raise HTTPException(status_code=403, detail="demo seeding disabled")
     from sqlalchemy import delete
     from envital_core.simulator import generate_dataset, drop_truth
@@ -311,7 +349,7 @@ async def demo_seed(users: int = Query(4, ge=1, le=10), days: int = Query(14, ge
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
     if reset:
         for m in (RawEvent, UserWindow, AlertRecord, RecoveryRecord):
-            await session.execute(delete(m))
+            await session.execute(delete(m).where(m.user_id.like("user\\_%", escape="\\")))
         await session.commit()
     df["id"] = df["user_id"] + "|" + df["timestamp"].dt.strftime("%Y%m%dT%H%M%S")
     df["tile_id"] = [h3.latlng_to_cell(a, b, H3_RES) for a, b in zip(df["lat"], df["lon"])]

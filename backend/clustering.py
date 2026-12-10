@@ -11,7 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_session
-from backend.models import UserWindow
+from backend.models import Account, UserWindow
+from backend.security import current_account
+from backend.settings import settings
 from envital_core.alerts import TIER_ORDER
 
 router = APIRouter()
@@ -25,9 +27,12 @@ async def clusters(
     min_samples: int = Query(3, ge=1, le=100),
     min_tier: str = Query("WATCH", pattern="^(INFO|WATCH|ELEVATED|HIGH)$"),
     limit: int = Query(5000, ge=1, le=20000),
+    acc: Account = Depends(current_account),
     session: AsyncSession = Depends(get_session),
 ):
-    """Cluster windows that belong to an alert of at least ``min_tier``.  Noise points are dropped."""
+    """Cluster windows that belong to an alert of at least ``min_tier``.  Noise points are dropped.
+
+    Non-admins only see clusters with at least MIN_TILE_USERS distinct users."""
     stmt = select(UserWindow).where(UserWindow.lat_mean.isnot(None), UserWindow.lon_mean.isnot(None),
                                     UserWindow.tier_rank >= TIER_ORDER[min_tier])
     if bbox:
@@ -45,6 +50,8 @@ async def clusters(
     for lab in sorted(set(labels) - {-1}):
         idx = np.where(labels == lab)[0]
         members = [rows[i] for i in idx]
+        if not acc.is_admin and len({m.user_id for m in members}) < settings.min_tile_users:
+            continue
         feats.append({
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [float(np.mean([m.lon_mean for m in members])), float(np.mean([m.lat_mean for m in members]))]},

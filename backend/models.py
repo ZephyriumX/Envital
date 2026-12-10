@@ -1,5 +1,5 @@
 """ORM models: raw events, 5-minute user windows (with scores), alerts, recovery, analysis cache."""
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.sql import func
 
 from .database import Base
@@ -104,3 +104,30 @@ class AnalysisResult(Base):
     key = Column(String, primary_key=True)
     value = Column(JSON)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Account(Base):
+    """A person who signs in. Their health data is stored under ``user_id == Account.id``."""
+    __tablename__ = "accounts"
+    id = Column(String(32), primary_key=True)
+    email = Column(String(320), nullable=False, unique=True)
+    password_hash = Column(String, nullable=False)
+    display_name = Column(String(100))
+    is_admin = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    token_version = Column(Integer, nullable=False, default=0)   # bump to revoke every issued token
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_login_at = Column(DateTime(timezone=True))
+
+
+class ApiKey(Base):
+    """Device key for ingest-only access (e.g. a phone app forwarding wearable data). Only a hash is stored."""
+    __tablename__ = "api_keys"
+    id = Column(String(32), primary_key=True)
+    account_id = Column(String(32), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    prefix = Column(String(16), nullable=False)
+    key_hash = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at = Column(DateTime(timezone=True))
+    revoked_at = Column(DateTime(timezone=True))

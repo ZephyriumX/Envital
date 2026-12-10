@@ -17,6 +17,7 @@ performance.  The parameters are chosen to be physiologically plausible (see doc
 from __future__ import annotations
 
 import argparse
+import os
 import json
 from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional, Tuple
@@ -418,15 +419,25 @@ def drop_truth(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- CLI
-def _post_rows(url: str, df: pd.DataFrame, rate_hz: float) -> None:  # pragma: no cover - network helper
+def _post_rows(url: str, df: pd.DataFrame, rate_hz: float, token: str | None = None,
+               api_key: str | None = None) -> None:  # pragma: no cover - network helper
+    """Stream rows to the API. With a device ``api_key`` rows are stored under the key's owner (user_id dropped);
+    with an admin ``token`` the simulator's user ids are kept."""
     import time
     from urllib import request, error
-    cols = [c for c in OBSERVABLE_COLUMNS if c in df.columns]
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("--post-url must be an http(s) URL")
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    elif api_key:
+        headers["X-API-Key"] = api_key
+    cols = [c for c in OBSERVABLE_COLUMNS if c in df.columns and not (api_key and not token and c == "user_id")]
     for _, row in df[cols].iterrows():
         body = {k: (None if pd.isna(v) else (v.isoformat() if hasattr(v, "isoformat") else v)) for k, v in row.items()}
-        req = request.Request(url, data=json.dumps(body, default=str).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req = request.Request(url, data=json.dumps(body, default=str).encode(), headers=headers, method="POST")
         try:
-            request.urlopen(req, timeout=5).read()
+            request.urlopen(req, timeout=5).read()  # nosec B310 - scheme validated above
         except error.URLError as e:
             print("POST failed:", e)
         if rate_hz > 0:
@@ -443,6 +454,8 @@ def main() -> None:  # pragma: no cover
     ap.add_argument("--no-truth", action="store_true", help="drop gt_* columns (what a real device would send)")
     ap.add_argument("--post-url", type=str, default=None, help="stream rows to POST /ingest_event")
     ap.add_argument("--post-rate", type=float, default=0.0, help="rows per second when posting (0 = as fast as possible)")
+    ap.add_argument("--api-key", type=str, default=os.getenv("ENVITAL_API_KEY"), help="device key (X-API-Key); rows go to its owner")
+    ap.add_argument("--token", type=str, default=os.getenv("ENVITAL_TOKEN"), help="admin access token; keeps simulator user ids")
     args = ap.parse_args()
     raw, ev, _ = generate_dataset(args.users, args.days, args.seed)
     out = drop_truth(raw) if args.no_truth else raw
@@ -454,7 +467,7 @@ def main() -> None:  # pragma: no cover
         ev.to_csv(args.events_out, index=False)
     print(f"wrote {len(out):,} rows, {len(ev)} labeled events -> {args.out}")
     if args.post_url:
-        _post_rows(args.post_url, drop_truth(raw), args.post_rate)
+        _post_rows(args.post_url, drop_truth(raw), args.post_rate, token=args.token, api_key=args.api_key)
 
 
 if __name__ == "__main__":  # pragma: no cover

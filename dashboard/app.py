@@ -106,16 +106,21 @@ class ApiSource:
     """Live backend."""
     name = "Live API"
 
-    def __init__(self, base: str):
+    def __init__(self, base: str, token: str):
         import requests
         self.r, self.base = requests, base.rstrip("/")
+        self.headers = {"Authorization": f"Bearer {token}"}
+        self.me = self._get("/auth/me")
 
     def _get(self, path, **params):
-        resp = self.r.get(f"{self.base}{path}", params=params, timeout=60)
+        params = {k: v for k, v in params.items() if v is not None}
+        resp = self.r.get(f"{self.base}{path}", params=params, headers=self.headers, timeout=60)
         resp.raise_for_status()
         return resp.json()
 
     def users(self):
+        if not self.me.get("is_admin"):
+            return [self.me["id"]]          # regular users only ever see their own data
         return [u["user_id"] for u in self._get("/users")["users"]]
 
     def kpis(self):
@@ -140,8 +145,11 @@ class ApiSource:
         return df[keep]
 
     def alert_detail(self, alert_id):
-        d = self._get(f"/alerts/{alert_id}")
+        from urllib.parse import quote
+        d = self._get(f"/alerts/{quote(alert_id, safe='')}")
         d["explanation"] = d.get("explanation", {})
+        d.setdefault("ctx_fraction", d.get("context_explained_fraction") or 0.0)   # API name -> snapshot name
+        d["confidence"].setdefault("factors", d["confidence"].get("factors", {}))
         return d
 
     def span(self, user):
@@ -172,10 +180,36 @@ class ApiSource:
             return None
 
     def evacusense(self):
+        if not self.me.get("is_admin"):
+            return {"integration_status": "interface_contract_only", "note": "This view is for administrators.", "people": []}
         return self._get("/evacusense/health_risk", active_within_min=int(st.session_state.get("active_win", 120)))
 
     def events(self, user):
         return pd.DataFrame()
+
+
+def _login_form(url: str) -> None:
+    import requests
+    action = st.sidebar.radio("Account", ["Sign in", "Create account"], horizontal=True)
+    with st.sidebar.form("auth"):
+        email = st.text_input("Email")
+        pw = st.text_input("Password", type="password", help="At least 10 characters")
+        ok = st.form_submit_button(action)
+    if not ok:
+        return
+    try:
+        if action == "Sign in":
+            r = requests.post(f"{url.rstrip('/')}/auth/login", data={"username": email, "password": pw}, timeout=30)
+        else:
+            r = requests.post(f"{url.rstrip('/')}/auth/register", json={"email": email, "password": pw}, timeout=30)
+    except Exception as e:
+        st.sidebar.error(f"Cannot reach API: {e}")
+        return
+    if r.ok:
+        st.session_state["api_token"] = r.json()["access_token"]
+        st.rerun()
+    detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+    st.sidebar.error(detail if isinstance(detail, str) else "Check the email and password (10+ characters).")
 
 
 @st.cache_resource(show_spinner="Loading demo data…")
@@ -189,13 +223,22 @@ def get_source():
     mode = st.sidebar.radio("Source", ["Demo snapshot (synthetic)", "Live API"], index=1 if default_api else 0, label_visibility="collapsed")
     if mode.startswith("Live"):
         url = st.sidebar.text_input("API base URL", default_api or "http://localhost:8000")
-        try:
-            src = ApiSource(url)
-            src.users()
-            return src
-        except Exception as e:
-            st.sidebar.error(f"Cannot reach API: {e}")
+        token = st.session_state.get("api_token")
+        if not token:
+            _login_form(url)
+            st.info("Sign in (or create an account) in the sidebar to see your data from the live API.")
             st.stop()
+        try:
+            src = ApiSource(url, token)
+        except Exception as e:
+            st.session_state.pop("api_token", None)
+            st.sidebar.error(f"Session expired or API unreachable: {e}")
+            st.stop()
+        st.sidebar.caption(f"Signed in as {src.me['email']}" + (" (admin)" if src.me.get("is_admin") else ""))
+        if st.sidebar.button("Sign out"):
+            st.session_state.pop("api_token", None)
+            st.rerun()
+        return src
     if not (DEMO_DIR / "windows.csv.gz").exists():
         st.error("Demo snapshot missing. Run `python scripts/make_demo_data.py`.")
         st.stop()

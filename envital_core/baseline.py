@@ -18,6 +18,7 @@ not a causal claim.
 """
 from __future__ import annotations
 
+import logging
 from typing import Dict, Tuple
 
 import numpy as np
@@ -25,6 +26,8 @@ import pandas as pd
 from scipy.optimize import least_squares
 
 from .config import Config
+
+logger = logging.getLogger(__name__)
 
 # metric key -> (window column, adverse direction)
 METRICS: Dict[str, Tuple[str, int]] = {
@@ -162,7 +165,8 @@ class ContextModel:
             try:
                 res = least_squares(resid, np.minimum(pri, upper), bounds=(np.zeros(2), upper), loss="soft_l1", f_scale=1.0)
                 b = res.x
-            except Exception:
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                logger.debug("context fit for %s failed, keeping prior: %s", m, exc)
                 continue
             self.coef[m] = {"heat": float(b[0]), "pm": float(b[1])}
             self.fitted[m] = True
