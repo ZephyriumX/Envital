@@ -3,6 +3,7 @@ import asyncio
 import httpx
 import pytest
 
+from backend.database import engine
 from backend.main import app
 
 EV = {"timestamp": "2026-12-01T10:00:00Z", "hr": 71, "spo2": 97, "steps": 3, "lat": 28.61, "lon": 77.2, "noise_db": 55}
@@ -15,6 +16,7 @@ def _h(tok):
 
 async def _scenario():
     out = {}
+    await engine.dispose()   # pooled asyncpg connections belong to the previous event loop
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=600) as c:
             out["health"] = (await c.get("/health")).json()

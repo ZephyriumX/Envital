@@ -2,12 +2,14 @@ import asyncio
 
 import httpx
 
+from backend.database import engine
 from backend.main import app
 from backend.ratelimit import limiter
 
 
 async def _hammer(n):
     codes = []
+    await engine.dispose()   # pooled asyncpg connections belong to the previous event loop
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
             for _ in range(n):
